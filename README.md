@@ -95,8 +95,8 @@ long trip, Finish/receiving mismatch, open correction.
 - In Receiving each lot is its own card (Lot 1, Lot 2 ...) with its fish, lot number, weight and Case/Tote count. **Add lot** adds a card, **Remove lot** removes one, and the total weight is shown. The same lot number twice in one receipt is refused.
 - Phone test: `apptest/start-phone-test.bat` (folder next to trucking-app) starts the app for the Wi-Fi network with demo data and prints the address to open on a phone.
 
-## Driver fees: flat fee per round trip (v0.8.8)
-- **Assign trips > Driver fee (tap the route)**: one card per route showing its rate table (single driver, team driver + food, fuel). Tap a card to use it; with a second driver the team line is highlighted and applies to each driver. "No standard fee" means hourly pay.
+## Driver fees: flat fee per round trip (v0.8.9)
+- **Assign trips > New trip** has two tabs. **Standard route** (opens first): tap the route card (it shows the rate table: single driver, team driver + food, fuel), then pick the driver and an optional second driver, start time and truck. Pickup is the route and the trip returns to Company Yard; with a second driver the team fee applies to each driver. **Custom trip**: every field (addresses, vehicle type, hours, PO) and paid by the hour.
 - **Driver fees** menu (Scheduler, Payroll, Admin): the rate table, read-only. Admin changes fees in its **Edit rates** tab. Defaults: Makkah / Portland 900 / 1,200; Rupert 1,800 + 150 food / 2,400 + 300 food. Fuel is information only, never paid to the driver.
 - **Pay approval**: Route fee (tap the route card, Single/Team) or Hourly. A manual amount is only behind "Need a different amount? Set it manually" and needs a reason. The approved fee is stored with the trip, so later fee changes never change approved pay. Drivers do not see fees or fuel on trips. Payout CSV has a Pay Type column.
 

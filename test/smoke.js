@@ -461,6 +461,13 @@ function logicChecks() {
   check('hourly approval unchanged', ho.status === 200 && ho.data.mode === 'hourly' && ho.data.amount > 0, ho.data);
   const nr = await doTrip({}, 600);
   check('route mode without a route -> 409', (await pay.call('POST', `/pay/${nr.data.id}/approve`, { mode: 'route' })).status === 409);
+  // Standard route tab: only route, drivers, start and truck are sent
+  const quickRt = await sch.call('POST', '/trips', { driver_id: d2.me.user.id, vehicle: 'TRK-T1', route_id: 'rupert', planned_departure: new Date(Date.now() + 80 * 864e5).toISOString(), confirm: true });
+  const qrt = quickRt.status === 201 ? (await pay.call('GET', `/trips/${quickRt.data.id}`)).data : {};
+  check('standard route trip without addresses: pickup = route, back to Company Yard', quickRt.status === 201 && qrt.pickup_location === 'Rupert' && qrt.destination === 'Company Yard' && qrt.route.total === 1950, [quickRt.data, qrt.pickup_location]);
+  check('route name is not added to saved addresses', !(await sch.call('GET', '/addresses')).data.some((x) => x.address === 'Rupert'));
+  check('custom trip still needs a pickup address -> 400', (await sch.call('POST', '/trips', { driver_id: d2.me.user.id, vehicle: 'TRK-T1', planned_departure: new Date(Date.now() + 81 * 864e5).toISOString(), confirm: true })).status === 400);
+  if (quickRt.status === 201) await sch.call('POST', `/trips/${quickRt.data.id}/cancel`, { reason: 'test' });
   const teamRt = await sch.call('POST', '/trips', { ...rtBase, planned_departure: new Date(Date.now() + 70 * 864e5).toISOString(), second_driver_id: d4.me.user.id, route_id: 'rupert' });
   check('team trip with a route: both drivers get the team fee', teamRt.status === 201 && (await pay.call('GET', `/trips/${teamRt.data.id}`)).data.route.crew === 'team'
     && (await pay.call('GET', `/trips/${teamRt.data.team_trip_id}`)).data.route.total === 2700);

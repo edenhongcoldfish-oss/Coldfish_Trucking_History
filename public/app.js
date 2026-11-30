@@ -394,19 +394,19 @@
       line('Fuel (round trip, info only)', `${money(r.fuel_amount)} / ${Number(r.fuel_liters || 0).toLocaleString('en-CA')} L`, false, true),
     ];
   }
-  function feePicker(routes, { value = '', getCrew = () => 'single', onPick = () => {} } = {}) {
+  function feePicker(routes, { value = '', getCrew = () => 'single', onPick = () => {}, allowNone = true } = {}) {
     let cur = value || '';
     const box = h('div', { class: 'fee-cards', role: 'radiogroup', 'aria-label': 'Driver fee' });
     const draw = () => {
       const crew = getCrew();
-      box.replaceChildren(...routes.map((r) => h('button', { type: 'button', role: 'radio', class: 'fee-card' + (cur === r.id ? ' on' : ''), 'aria-checked': cur === r.id ? 'true' : 'false',
+      box.replaceChildren(...[...routes.map((r) => h('button', { type: 'button', role: 'radio', class: 'fee-card' + (cur === r.id ? ' on' : ''), 'aria-checked': cur === r.id ? 'true' : 'false',
         onclick: () => { cur = cur === r.id ? '' : r.id; draw(); onPick(cur); } },
         h('div', { class: 'fee-head' }, h('b', null, r.name), cur === r.id ? h('span', { class: 'chip ok' }, icon('check', 'sm'), 'Selected') : null),
         feeLines(r, crew))),
-        h('button', { type: 'button', role: 'radio', class: 'fee-card hourly' + (cur === '' ? ' on' : ''), 'aria-checked': cur === '' ? 'true' : 'false',
+        !allowNone ? null : h('button', { type: 'button', role: 'radio', class: 'fee-card hourly' + (cur === '' ? ' on' : ''), 'aria-checked': cur === '' ? 'true' : 'false',
           onclick: () => { cur = ''; draw(); onPick(cur); } },
           h('div', { class: 'fee-head' }, h('b', null, 'No standard fee'), cur === '' ? h('span', { class: 'chip ok' }, icon('check', 'sm'), 'Selected') : null),
-          h('div', { class: 'small muted' }, 'Paid by the hour (time-based).')));
+          h('div', { class: 'small muted' }, 'Paid by the hour (time-based).'))].filter(Boolean));
     };
     draw();
     box.value = () => cur;
@@ -470,6 +470,7 @@
   }
 
   // ---------- page: Dispatch ----------
+  let newTripTab = 'route'; // New trip form: 'route' (Standard route) or 'custom'
   async function pageDispatch(main) {
     main.append(pageHead('Assign trips', 'New trips show up right away on the driver\'s My Trips page. The driver can press Accept from shortly before the planned departure.'));
     // Early start requests live on their own page; a short link here when some are waiting
@@ -492,7 +493,7 @@
       };
       // Driver fee: one tap on a route card. A second driver means the team fee applies (highlighted on the card).
       const crewNow = () => (f.second_driver_id.value ? 'team' : 'single');
-      const fees = feePicker(routes, { getCrew: crewNow });
+      const fees = feePicker(routes, { getCrew: crewNow, allowNone: false });
       f.second_driver_id.addEventListener('change', () => fees.redraw());
       // One button: add a new vehicle type to the list (Scheduler / Admin)
       async function addVehicleType() {
@@ -519,10 +520,15 @@
       // Create the trip. If a driver is already on a trip, or has another trip at an overlapping time (any scheduler's),
       // the server answers 409 and we ask before creating it anyway.
       async function createTrip() {
-        const body = {
+        const std = routes.length && newTripTab === 'route';
+        if (std && !fees.value()) return toast('Tap a route first.', true);
+        const body = std ? {
+          driver_id: f.driver_id.value, second_driver_id: f.second_driver_id.value || null, vehicle: f.vehicle.value, route_id: fees.value(),
+          planned_departure: f.planned_departure.value ? new Date(f.planned_departure.value).toISOString() : '',
+        } : {
           driver_id: f.driver_id.value, second_driver_id: f.second_driver_id.value || null, vehicle_type: f.vehicle_type.value || null, vehicle: f.vehicle.value, pickup_location: f.pickup_location.value, destination: f.destination.value,
           planned_departure: f.planned_departure.value ? new Date(f.planned_departure.value).toISOString() : '',
-          planned_hours: f.planned_hours.value || null, cargo_ref: f.cargo_ref.value, route_id: fees.value() || null,
+          planned_hours: f.planned_hours.value || null, cargo_ref: f.cargo_ref.value, route_id: null,
         };
         if (busy) return; // ignore double taps
         let clash = null;
@@ -539,24 +545,37 @@
         if (ok) act(() => api('POST', '/trips', Object.assign({}, body, { confirm: true })), 'Trip dispatched');
       }
       main.append(h('datalist', { id: 'saved-addresses' }, saved.map((a) => h('option', { value: a.address }))));
-      main.append(h('div', { class: 'card form-card' }, h('h2', null, icon('plus', 'sm'), 'New trip'),
-        h('p', { class: 'sub mt0 mb12' }, 'Saved addresses appear as you type. New addresses are saved automatically when you create the trip. Press Map to check one on Google Maps.'), h('div', { class: 'form two' },
-        h('label', { class: 'f' }, 'Driver', f.driver_id), h('label', { class: 'f' }, 'Second driver (team, optional)', f.second_driver_id),
-        h('div', { class: 'f' }, h('span', { class: 'flabel' }, 'Vehicle type'), h('div', { class: 'input-row' }, f.vehicle_type,
-          h('button', { class: 'btn', type: 'button', onclick: addVehicleType }, icon('plus', 'sm'), 'Add'))),
-        h('div', { class: 'f' }, h('span', { class: 'flabel' }, 'Truck (licence plate)'), h('div', { class: 'input-row' }, f.vehicle,
-          h('button', { class: 'btn', type: 'button', onclick: addTruck }, icon('plus', 'sm'), 'Add'))),
-        h('label', { class: 'f span2' }, 'Pickup address', h('div', { class: 'input-row' }, f.pickup_location, mapButton(f.pickup_location))),
-        h('label', { class: 'f span2' }, 'Destination address', h('div', { class: 'input-row' }, f.destination, mapButton(f.destination))),
-        h('label', { class: 'f' }, 'Planned start', f.planned_departure,
-          h('span', { class: 'small muted hint' }, `Drivers can accept ${me.accept_early_min != null ? me.accept_early_min : L.DEFAULT_SETTINGS.accept_early_min} minutes before this time.`)),
-        h('label', { class: 'f' }, 'Estimated hours (optional)', f.planned_hours),
-        h('label', { class: 'f span2' }, 'PO / note (optional)', f.cargo_ref),
-        routes.length ? h('div', { class: 'f span2' }, h('span', { class: 'flabel' }, 'Driver fee (tap the route)'), fees,
-          h('span', { class: 'small muted hint' }, 'With a second driver the team fee applies to each driver. Fees are changed on the Driver fees page.')) : null,
-        h('button', { class: 'btn primary', onclick: createTrip },
-          'Create trip'))));
-      main.lastChild.querySelector('.form.two > button').classList.add('span2');
+      // Two tabs. Standard route (default): tap the route, pick who drives. Custom trip: every field, paid by the hour.
+      const acceptHint = h('span', { class: 'small muted hint' }, `Drivers can accept ${me.accept_early_min != null ? me.accept_early_min : L.DEFAULT_SETTINGS.accept_early_min} minutes before this time.`);
+      const truckField = () => h('div', { class: 'f' }, h('span', { class: 'flabel' }, 'Truck (licence plate)'), h('div', { class: 'input-row' }, f.vehicle,
+        h('button', { class: 'btn', type: 'button', onclick: addTruck }, icon('plus', 'sm'), 'Add')));
+      const form = h('div', { class: 'form two' });
+      const tabs = h('div', { class: 'seg tabs3 mb12', role: 'tablist' });
+      const drawForm = () => {
+        const std = routes.length && newTripTab === 'route';
+        tabs.replaceChildren(...[['route', 'Standard route'], ['custom', 'Custom trip']].filter(([k]) => k === 'custom' || routes.length).map(([k, l]) => h('button', {
+          type: 'button', role: 'tab', class: (std ? 'route' : 'custom') === k ? 'on' : '', 'aria-selected': (std ? 'route' : 'custom') === k ? 'true' : 'false',
+          onclick: () => { newTripTab = k; drawForm(); } }, l)));
+        form.replaceChildren(...(std ? [
+          h('div', { class: 'f span2' }, h('span', { class: 'flabel' }, '1. Tap the route'), fees),
+          h('label', { class: 'f' }, '2. Driver', f.driver_id), h('label', { class: 'f' }, 'Second driver (team, optional)', f.second_driver_id),
+          h('p', { class: 'small muted span2 m0' }, 'With a second driver the team fee applies to each driver. Pickup is the route, back to Company Yard.'),
+          h('label', { class: 'f' }, 'Planned start', f.planned_departure, acceptHint), truckField(),
+        ] : [
+          h('label', { class: 'f' }, 'Driver', f.driver_id), h('label', { class: 'f' }, 'Second driver (team, optional)', f.second_driver_id),
+          h('div', { class: 'f' }, h('span', { class: 'flabel' }, 'Vehicle type'), h('div', { class: 'input-row' }, f.vehicle_type,
+            h('button', { class: 'btn', type: 'button', onclick: addVehicleType }, icon('plus', 'sm'), 'Add'))),
+          truckField(),
+          h('label', { class: 'f span2' }, 'Pickup address', h('div', { class: 'input-row' }, f.pickup_location, mapButton(f.pickup_location))),
+          h('label', { class: 'f span2' }, 'Destination address', h('div', { class: 'input-row' }, f.destination, mapButton(f.destination))),
+          h('label', { class: 'f' }, 'Planned start', f.planned_departure, acceptHint),
+          h('label', { class: 'f' }, 'Estimated hours (optional)', f.planned_hours),
+          h('label', { class: 'f span2' }, 'PO / note (optional)', f.cargo_ref),
+          h('p', { class: 'small muted span2 m0' }, 'A custom trip is paid by the hour. Saved addresses appear as you type.'),
+        ]), h('button', { class: 'btn primary span2', onclick: createTrip }, 'Create trip'));
+      };
+      main.append(h('div', { class: 'card form-card' }, h('h2', null, icon('plus', 'sm'), 'New trip'), tabs, form));
+      drawForm();
     }
     const trips = await api('GET', '/trips?scope=dispatch');
     const live = trips.filter((t) => t.status !== 'cancelled');

@@ -308,14 +308,22 @@ r.post('/trips', requireAny('dispatch.edit'), wrap(async (req, res) => {
   const v = {
     vehicle_type: str(b.vehicle_type, 'vehicle type', { max: 40, optional: true }),
     vehicle: L.normPlate(str(b.vehicle, 'a truck', { max: 40 })),
-    pickup: str(b.pickup_location, 'pickup location', { max: 200 }),
-    dest: str(b.destination, 'destination', { max: 200 }),
+    pickup: str(b.pickup_location, 'pickup location', { max: 200, optional: !!b.route_id }),
+    dest: str(b.destination, 'destination', { max: 200, optional: !!b.route_id }),
     planned: when(b.planned_departure, 'planned departure'),
     hours: num(b.planned_hours, 'estimated hours', { min: 0, max: 48, optional: true }),
     cargo: str(b.cargo_ref, 'cargo / PO number', { max: 100, optional: true }),
     route: b.route_id ? str(b.route_id, 'route', { max: 40 }) : null,
     crew: oneOf(b.crew || (driver2 ? 'team' : 'single'), 'driver type', Object.keys(L.CREWS)),
   };
+  // Standard route trip: when no addresses are typed, the route is the pickup and the trip returns to Company Yard
+  let preset = false;
+  if (v.route) {
+    const rr = L.routeById((await getSettings()).route_rates, v.route);
+    if (!rr) throw new Bad('That route is not in the rate table.');
+    if (!v.pickup) { v.pickup = rr.name; preset = true; }
+    if (!v.dest) v.dest = 'Company Yard';
+  }
   // The scheduler saw the "already on a trip" warning and chose Create anyway
   const confirmed = b.confirm === true;
   const out = await db.tx(async (q) => {
@@ -363,7 +371,7 @@ r.post('/trips', requireAny('dispatch.edit'), wrap(async (req, res) => {
       t.team_trip_id = t2.id;
     }
     // Every address used in Dispatch is saved to the address book automatically
-    for (const a of [v.pickup, v.dest]) await saveAddress(q, a, req.user.id);
+    for (const a of (preset ? [] : [v.pickup, v.dest])) await saveAddress(q, a, req.user.id);
     return t;
   });
   const startTxt = new Date(v.planned).toLocaleString('en-CA', { timeZone: L.TIMEZONE, weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
