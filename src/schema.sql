@@ -70,6 +70,8 @@ create table trips (
   planned_departure  timestamptz not null,
   planned_hours      numeric(5,2),
   cargo_ref          text,
+  route_id           text,                              -- standard route from Settings > Route rates (null = hourly pay)
+  crew               text not null default 'single' check (crew in ('single','team')),
   status             text not null default 'dispatched'
                      check (status in ('dispatched','in_progress','returning','returned','received','approved','paid','cancelled')),
   created_by         int not null references users(id),
@@ -130,6 +132,8 @@ create table pay_records (
   vacation_pay        numeric(10,2) not null default 0,
   amount              numeric(10,2),
   adjustment_reason   text,
+  pay_mode            text not null default 'hourly' check (pay_mode in ('route','hourly','manual')),
+  rate_detail         jsonb,                 -- route, crew, fee, food and fuel as they were when approved
   approved_by         int not null references users(id),
   approved_at         timestamptz not null default now(),
   paid_by             int references users(id),
@@ -183,10 +187,10 @@ create function pay_records_guard() returns trigger language plpgsql as $$
 begin
   if tg_op = 'DELETE' then raise exception 'pay_records cannot be deleted'; end if;
   if (new.trip_id, new.recorded_minutes, new.recognized_minutes, new.hourly_rate, new.amount,
-      new.adjustment_reason, new.approved_by, new.approved_at)
+      new.adjustment_reason, new.approved_by, new.approved_at, new.pay_mode, new.rate_detail::text)
      is distinct from
      (old.trip_id, old.recorded_minutes, old.recognized_minutes, old.hourly_rate, old.amount,
-      old.adjustment_reason, old.approved_by, old.approved_at) then
+      old.adjustment_reason, old.approved_by, old.approved_at, old.pay_mode, old.rate_detail::text) then
     raise exception 'approved pay values are locked';
   end if;
   if old.paid_at is not null then raise exception 'already paid'; end if;

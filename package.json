@@ -1,6 +1,6 @@
 {
   "name": "trucking-trip-tracker",
-  "version": "0.8.4",
+  "version": "0.8.7",
   "private": true,
   "description": "Driver trip, hours and pay tracking web app (development draft)",
   "main": "src/server.js",
@@ -12,6 +12,7 @@
     "demo": "node src/demo.js",
     "test": "node test/smoke.js",
     "build:preview": "node preview/build.js",
+    "db-template": "node src/prepare-db.js --template",
     "reset-demo": "node -e \"require('fs').rmSync('data',{recursive:true,force:true});console.log('Local demo database deleted. Run npm run demo to start fresh.')\""
   },
   "dependencies": {

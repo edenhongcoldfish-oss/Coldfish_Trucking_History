@@ -401,3 +401,13 @@ label.f .hint{font-weight:500;font-size:.74rem;color:var(--muted)}
 .truck-add input{flex:1 1 auto;min-width:0}.truck-add select{flex:0 0 150px;width:150px}
 .addr .row{flex-wrap:nowrap}
 @media(max-width:560px){.truck-add{flex-wrap:wrap}.truck-add input{flex-basis:100%}.addr .row{flex-wrap:wrap}}
+/* v0.8.6: one card per lot in Receiving */
+.lot-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.lot-head .btn[hidden]{display:none}
+.lot-title{font-size:.9rem}
+.lot-total{text-align:right}
+/* v0.8.7: route rates */
+.seg3{grid-template-columns:repeat(3,1fr)}
+.seg3 button.on{background:var(--brand);color:var(--brand-ink)}
+.rr-num{width:92px;min-width:0}
+.rr-name{min-width:160px}

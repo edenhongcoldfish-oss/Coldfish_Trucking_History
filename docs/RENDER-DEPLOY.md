@@ -28,7 +28,7 @@ This guide puts Trip Log online on Render's free plan as a **demo only**. It run
    - Runtime: **Node**
    - Instance type: **Free**
    - Build command: `npm ci --omit=dev && node src/prepare-db.js` (creates the empty database during the build; doing it at start-up needs more than 512 MB)
-   - Start command: `node src/server.js`
+   - Start command: `node --max-old-space-size=192 src/server.js`
    - Health check path: `/healthz`
    - Environment variables: the table below
 5. When the service shows **Live**, open its `onrender.com` link.

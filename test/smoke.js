@@ -229,6 +229,17 @@ function logicChecks() {
     && (await d1.call('POST', `/trips/${quick.data.id}/events`, { type: 'return', at: new Date(Date.now() - 3600000).toISOString() })).status === 200);
   const qt = (await d1.call('GET', `/trips/${quick.data.id}`)).data;
   check('undo delay: tap time kept (10 s ago), old time ignored', qt.times.depart === tap && Date.now() - new Date(qt.times.return).getTime() < 60000, qt.times);
+  // Several lots on one truck (v0.8.6): each lot has its own fish, lot number and weight
+  const dupLot = await log.call('POST', `/trips/${quick.data.id}/receipt`, { result: 'ok', items: [{ species: 'Salmon', lot: 'ML-1', lb: 1000 }, { species: 'Halibut', lot: 'ml-1', lb: 500 }] });
+  check('same lot number twice in one receipt -> 400', dupLot.status === 400 && /entered twice/.test(dupLot.data.error), dupLot.data);
+  check('a lot without a weight -> 400', (await log.call('POST', `/trips/${quick.data.id}/receipt`, { result: 'ok', items: [{ species: 'Salmon', lot: 'ML-1', lb: 1000 }, { species: 'Halibut', lot: 'ML-2' }] })).status === 400);
+  const multi3 = await log.call('POST', `/trips/${quick.data.id}/receipt`, { result: 'ok', items: [
+    { species: 'Salmon', lot: 'ML-1', lb: 9750, unit: 'tote' }, { species: 'Halibut', lot: 'ML-2', lb: 2475, unit: 'case' }, { species: 'Lingcod', lot: 'ML-3', lb: 300 }] });
+  check('receive 3 lots with different fish on one trip', multi3.status === 200, multi3.data);
+  const mt = (await log.call('GET', `/trips/${quick.data.id}`)).data;
+  check('all 3 lots kept with their own fish, weight and count', mt.receipt.items.length === 3 && mt.receipt.items.map((x) => x.species).join() === 'Salmon,Halibut,Lingcod'
+    && mt.receipt.items[0].count === 10 && mt.receipt.items[1].count === 50 && mt.receipt.items[2].count === null, mt.receipt.items);
+  check('each lot can be found by its lot number', (await log.call('GET', '/receipts?lot=ML-3')).data.some((x) => x.trip_id === quick.data.id && x.species === 'Lingcod' && x.lb === 300));
 
   // two-step correction
   const t0 = (await d1.call('GET', `/trips/${tid}`)).data;
@@ -394,6 +405,72 @@ function logicChecks() {
   const t2rows = () => sch.call('GET', '/trips?scope=dispatch').then((r) => r.data.filter((t) => t.team && t.team.lead_id === t2.data.id));
   check('cancelling a team trip cancels both drivers\' trips', (await t2rows()).length === 2 && (await sch.call('POST', `/trips/${t2.data.id}/cancel`, { reason: 'test' })).status === 200
     && (await t2rows()).every((t) => t.status === 'cancelled'));
+
+  // ---------- route rates (v0.8.7): flat fee per round trip, route chosen at dispatch, hourly and manual stay available ----------
+  const rr = L.DEFAULT_ROUTE_RATES;
+  const fee = (id, crew) => L.routeFee(L.routeById(rr, id), crew);
+  check('default rates: Makkah/Portland single 900, team 1200', fee('makkah-portland', 'single').total === 900 && fee('makkah-portland', 'team').total === 1200);
+  check('default rates: Rupert single 1800+150 food, team 2400+300 food', fee('rupert', 'single').total === 1950 && fee('rupert', 'team').total === 2700);
+  check('fuel is information only', fee('rupert', 'single').fuel_amount === 3280 && fee('rupert', 'single').fuel_liters === 1600 && fee('makkah-portland', 'team').fuel_liters === 450);
+  check('no route -> no fee', L.routeFee(null, 'single') === null);
+  const rates0 = (await pay.call('GET', '/route-rates')).data;
+  check('payroll reads the rate table', rates0.length === 2 && rates0.some((r) => r.id === 'rupert' && r.team === 2400 && r.food_team === 300), rates0);
+  check('scheduler reads the rate table (for Assign trips)', (await sch.call('GET', '/route-rates')).status === 200);
+  check('driver cannot read route rates -> 403', (await d1.call('GET', '/route-rates')).status === 403);
+  check('payroll cannot edit route rates -> 403', (await pay.call('PUT', '/route-rates', { routes: rates0 })).status === 403);
+  const rtBase = { driver_id: d1.me.user.id, vehicle: 'TRK-T1', pickup_location: 'Route Pickup', destination: 'Company Yard', planned_hours: 1, confirm: true };
+  const doTrip = async (extra, minutes) => {
+    const c = await sch.call('POST', '/trips', { ...rtBase, planned_departure: new Date(Date.now() - 5 * 60000).toISOString(), ...extra });
+    if (c.status !== 201) return c;
+    await d1.call('POST', `/trips/${c.data.id}/events`, { type: 'depart' });
+    await d1.call('POST', `/trips/${c.data.id}/events`, { type: 'return' });
+    // the Accept time can only be moved through the two-step correction
+    const tt = (await d1.call('GET', `/trips/${c.data.id}`)).data;
+    const cq = await d1.call('POST', '/corrections', { trip_id: c.data.id, event_type: 'depart', requested_time: new Date(new Date(tt.times.depart).getTime() - minutes * 60000).toISOString(), reason: 'test' });
+    await sch.call('POST', `/corrections/${cq.data.id}/first`, { approve: true });
+    await pay.call('POST', `/corrections/${cq.data.id}/final`, { approve: true });
+    return c;
+  };
+  check('Assign trips rejects an unknown route -> 400', (await sch.call('POST', '/trips', { ...rtBase, planned_departure: new Date().toISOString(), route_id: 'nope' })).status === 400);
+  check('Assign trips rejects an unknown driver type -> 400', (await sch.call('POST', '/trips', { ...rtBase, planned_departure: new Date().toISOString(), route_id: 'rupert', crew: 'trio' })).status === 400);
+  const rt = await doTrip({ route_id: 'rupert', crew: 'team' }, 2000);
+  check('route trip created', rt.status === 201, rt.data);
+  const rtTrip = (await pay.call('GET', `/trips/${rt.data.id}`)).data;
+  check('route trip: default pay type is route, amount 2700', rtTrip.pay.mode === 'route' && rtTrip.pay.amount === 2700 && rtTrip.route.fee === 2400 && rtTrip.route.food === 300, rtTrip.pay);
+  check('driver does not see fee or fuel on the trip', (await d1.call('GET', `/trips/${rt.data.id}`)).data.route === null);
+  check('Pay page lists the route trip at the route fee', (await pay.call('GET', `/pay?driver_id=${d1.me.user.id}`)).data.trips.some((t) => t.id === rt.data.id && t.pay.mode === 'route' && t.pay.amount === 2700 && t.pay.hourly_amount != null));
+  check('manual needs a reason -> 400', (await pay.call('POST', `/pay/${rt.data.id}/approve`, { mode: 'manual', manual_amount: 2500 })).status === 400);
+  check('manual needs an amount -> 400', (await pay.call('POST', `/pay/${rt.data.id}/approve`, { mode: 'manual', reason: 'x' })).status === 400);
+  const fix = await pay.call('POST', `/pay/${rt.data.id}/approve`, { crew: 'single' });
+  check('payroll fixes the driver type while approving, route rate follows', fix.status === 200 && fix.data.amount === 1950 && fix.data.mode === 'route', fix.data);
+  const done = (await pay.call('GET', `/pay?driver_id=${d1.me.user.id}`)).data.trips.find((t) => t.id === rt.data.id);
+  check('approved route trip keeps its fee snapshot', done.pay.approved && done.pay.mode === 'route' && done.pay.route.total === 1950 && done.pay.ot === 0 && done.pay.vacation === 0 && done.pay.amount === 1950, done.pay);
+  const mt2 = await doTrip({ route_id: 'makkah-portland' }, 700);
+  const man = await pay.call('POST', `/pay/${mt2.data.id}/approve`, { mode: 'manual', manual_amount: 975.5, reason: 'Extra stop' });
+  check('manual amount with reason is approved', man.status === 200 && man.data.amount === 975.5 && man.data.mode === 'manual', man.data);
+  const hr = await doTrip({ route_id: 'makkah-portland' }, 700);
+  const hrA = await pay.call('POST', `/pay/${hr.data.id}/approve`, { mode: 'hourly' });
+  check('a route trip can still be paid hourly (time-based amount, not the fee)', hrA.status === 200 && hrA.data.mode === 'hourly' && hrA.data.amount > 0 && hrA.data.amount !== 900, hrA.data);
+  const ht = await doTrip({}, 700);
+  const htTrip = (await pay.call('GET', `/trips/${ht.data.id}`)).data;
+  check('trip without a route stays hourly', htTrip.pay.mode === 'hourly' && htTrip.route === null, htTrip.pay);
+  const ho = await pay.call('POST', `/pay/${ht.data.id}/approve`, {});
+  check('hourly approval unchanged', ho.status === 200 && ho.data.mode === 'hourly' && ho.data.amount > 0, ho.data);
+  const nr = await doTrip({}, 600);
+  check('route mode without a route -> 409', (await pay.call('POST', `/pay/${nr.data.id}/approve`, { mode: 'route' })).status === 409);
+  const teamRt = await sch.call('POST', '/trips', { ...rtBase, planned_departure: new Date(Date.now() + 70 * 864e5).toISOString(), second_driver_id: d4.me.user.id, route_id: 'rupert' });
+  check('team trip with a route: both drivers get the team fee', teamRt.status === 201 && (await pay.call('GET', `/trips/${teamRt.data.id}`)).data.route.crew === 'team'
+    && (await pay.call('GET', `/trips/${teamRt.data.team_trip_id}`)).data.route.total === 2700);
+  await sch.call('POST', `/trips/${teamRt.data.id}/cancel`, { reason: 'test' });
+  const csv2 = await acc.call('GET', '/payout/export.csv');
+  check('payout CSV has the pay type', String(csv2.data).includes('Pay Type') && String(csv2.data).includes('Route rate') && String(csv2.data).includes('Manual amount'));
+  const newRates = rates0.map((r) => (r.id === 'rupert' ? { ...r, single: 2000 } : r));
+  const put = await admin.call('PUT', '/route-rates', { routes: newRates });
+  check('admin edits route rates', put.status === 200 && put.data.find((r) => r.id === 'rupert').single === 2000, put.data);
+  check('changed rates do not touch approved pay', (await pay.call('GET', `/pay?driver_id=${d1.me.user.id}`)).data.trips.find((t) => t.id === rt.data.id).pay.amount === 1950);
+  check('negative fee -> 400', (await admin.call('PUT', '/route-rates', { routes: [{ ...rates0[0], single: -5 }] })).status === 400);
+  check('duplicate route name -> 400', (await admin.call('PUT', '/route-rates', { routes: [rates0[0], { ...rates0[0], id: 'x' }] })).status === 400);
+  await admin.call('PUT', '/route-rates', { routes: rates0 });
 
   // ---------- one trip at a time (v0.8.1) ----------
   // Two different schedulers: Kaitlin books 10:30 (no estimate = 8 h), then Jaskaran books 10:40 for the same driver

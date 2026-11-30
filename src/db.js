@@ -12,6 +12,8 @@ const BACKFILL_ADDRESSES = `insert into addresses(address, use_count, last_used)
   select min(a), count(*), max(c) from (select pickup_location a, created_at c from trips
     union all select destination, created_at from trips) x group by lower(a) on conflict do nothing;`;
 
+const TEMPLATE = path.join(__dirname, 'empty-db.tar.gz');
+let templateUsed = false;
 const LOW_MEMORY_CONF = ['shared_buffers = 16MB', 'temp_buffers = 2MB', 'work_mem = 2MB', 'maintenance_work_mem = 16MB', 'wal_buffers = 1MB'];
 
 async function init() {
@@ -47,13 +49,31 @@ async function init() {
     const dir = process.env.PGLITE_DIR || path.join(__dirname, '..', 'data', 'pglite');
     fs.mkdirSync(path.dirname(dir), { recursive: true });
     // Small memory footprint so the demo fits hosts with 512 MB (Render free plan). Postgres defaults (128 MB shared
-    // buffers etc.) are sized for a big server; this app's data is tiny. The settings are used only when opening an
-    // existing database: with them, creating a brand-new one (initdb) needs more memory, not less.
+    // buffers etc.) are sized for a big server; this app's data is tiny.
+    // Creating a brand-new database (initdb) is by far the biggest memory spike (over 400 MB). So a new database is
+    // unpacked from src/empty-db.tar.gz (an empty database with all tables, made by `npm run db-template`) instead.
+    // Older templates are fine: the migrations below add anything newer. If unpacking fails, fall back to initdb.
     const existing = fs.existsSync(path.join(dir, 'PG_VERSION'));
-    const db = new PGlite(dir, existing ? { postgresqlconf: LOW_MEMORY_CONF } : {});
-    await db.waitReady;
+    let db;
+    if (!existing && fs.existsSync(TEMPLATE) && process.env.PGLITE_TEMPLATE !== 'off') {
+      try {
+        db = new PGlite(dir, { loadDataDir: new Blob([fs.readFileSync(TEMPLATE)]), postgresqlconf: LOW_MEMORY_CONF });
+        await db.waitReady;
+        templateUsed = true;
+      } catch (e) {
+        console.error('Could not unpack the database template, creating a new database instead:', e.message);
+        try { await db.close(); } catch (x) { /* not open */ }
+        fs.rmSync(dir, { recursive: true, force: true });
+        db = null;
+      }
+    }
+    if (!db) {
+      db = new PGlite(dir, existing ? { postgresqlconf: LOW_MEMORY_CONF } : {});
+      await db.waitReady;
+    }
     impl = {
       kind: 'pglite',
+      close: () => db.close(),
       query: (t, p) => db.query(t, p),
       exec: (t) => db.exec(t),
       tx: (fn) => db.transaction((tx) => fn({ query: (t, p) => tx.query(t, p) })),
@@ -102,6 +122,24 @@ create table if not exists holiday_pay (
     create table if not exists vehicle_types (
       id serial primary key, name text not null check (length(name) between 1 and 40), created_at timestamptz not null default now());
     create unique index if not exists vehicle_types_lower on vehicle_types (lower(name));
+    -- v0.8.7: route rates (flat fee per round trip) and the pay type of each approval
+    alter table trips add column if not exists route_id text;
+    alter table trips add column if not exists crew text not null default 'single';
+    alter table pay_records add column if not exists pay_mode text not null default 'hourly';
+    alter table pay_records add column if not exists rate_detail jsonb;
+    create or replace function pay_records_guard() returns trigger language plpgsql as $g$
+    begin
+      if tg_op = 'DELETE' then raise exception 'pay_records cannot be deleted'; end if;
+      if (new.trip_id, new.recorded_minutes, new.recognized_minutes, new.hourly_rate, new.amount,
+          new.adjustment_reason, new.approved_by, new.approved_at, new.pay_mode, new.rate_detail::text)
+         is distinct from
+         (old.trip_id, old.recorded_minutes, old.recognized_minutes, old.hourly_rate, old.amount,
+          old.adjustment_reason, old.approved_by, old.approved_at, old.pay_mode, old.rate_detail::text) then
+        raise exception 'approved pay values are locked';
+      end if;
+      if old.paid_at is not null then raise exception 'already paid'; end if;
+      return new;
+    end $g$;
     -- v0.8.2: early start requests
     create table if not exists early_start_requests (
       id            serial primary key,
@@ -168,7 +206,7 @@ create table if not exists push_subs (
       create unique index addresses_lower on addresses (lower(address));
       ${BACKFILL_ADDRESSES}`);
   }
-  return { fresh: false, kind: impl.kind };
+  return { fresh: false, kind: impl.kind, template: templateUsed };
 }
 
 // Demo reset: only the local demo (npm run demo / start.bat / start-shared.bat) on the embedded database with DEMO_LOGIN=true.
@@ -192,5 +230,6 @@ module.exports = {
   wipeForDemo,
   query: (t, p) => impl.query(t, p),
   tx: (fn) => impl.tx(fn),
+  close: async () => { if (impl && impl.close) await impl.close(); },
   get kind() { return impl && impl.kind; },
 };

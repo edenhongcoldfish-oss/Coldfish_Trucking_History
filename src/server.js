@@ -10,7 +10,7 @@ const { seed } = require('./seed');
 
 async function main() {
   const info = await db.init();
-  console.log(`DB: ${info.kind}${info.fresh ? ' (new)' : ''}`);
+  console.log(`DB: ${info.kind}${info.fresh ? ' (new)' : info.template ? ' (new, from the empty database template)' : ''}`);
   // Demo data only for the demo (npm run demo / start.bat) or when asked. A real install starts empty and asks for the first admin.
   const demo = process.env.DEMO_LOGIN === 'true' || process.env.SEED_DEMO === 'true';
   // Also seeds a database that exists but has no accounts yet (created empty at build time by src/prepare-db.js)

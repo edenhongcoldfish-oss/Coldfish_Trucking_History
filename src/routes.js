@@ -46,6 +46,7 @@ async function getSettings(q = db) {
   const { rows } = await q.query('select key, value from settings');
   const s = Object.assign({}, L.DEFAULT_SETTINGS);
   rows.forEach((x) => { s[x.key] = x.value; });
+  if (!Array.isArray(s.route_rates)) s.route_rates = L.DEFAULT_ROUTE_RATES;
   return s;
 }
 
@@ -99,7 +100,8 @@ async function loadTrips(where, params, q = db) {
         .map((m) => ({ trip_id: m.id, driver_id: m.driver_id, name: m.name, status: m.status })) } : null,
       pickup_location: t.pickup_location, destination: t.destination,
       planned_departure: t.planned_departure, planned_hours: t.planned_hours == null ? null : Number(t.planned_hours),
-      cargo_ref: t.cargo_ref, status: t.status, driver_rate: t.driver_rate == null ? null : Number(t.driver_rate), pay_profile: prof, accept_opens_at: L.acceptOpensAt(t.planned_departure, settings),
+      cargo_ref: t.cargo_ref, route_id: t.route_id || null, crew: t.crew || 'single', route: L.routeFee(L.routeById(settings.route_rates, t.route_id), t.crew),
+      status: t.status, driver_rate: t.driver_rate == null ? null : Number(t.driver_rate), pay_profile: prof, accept_opens_at: L.acceptOpensAt(t.planned_departure, settings),
       times: { depart: at('depart'), pickup_done: at('pickup_done'), return: at('return'), receipt: at('receipt') },
       receipt: eff.receipt ? eff.receipt.data : null,
       events: events.map((e) => ({ id: e.id, type: e.type, occurred_at: e.occurred_at, method: e.method,
@@ -112,7 +114,7 @@ async function loadTrips(where, params, q = db) {
       pay: pr
         ? { approved: true, recorded: pr.recorded_minutes, recognized: pr.recognized_minutes, ot: pr.ot_minutes,
             regular: pr.recognized_minutes - pr.ot_minutes - pr.stat_minutes - pr.double_minutes, stat: pr.stat_minutes, dbl: pr.double_minutes,
-            callin: pr.callin_minutes, meal_paid: pr.meal_paid, vacation: Number(pr.vacation_pay),
+            callin: pr.callin_minutes, meal_paid: pr.meal_paid, vacation: Number(pr.vacation_pay), mode: pr.pay_mode || 'hourly', route: pr.rate_detail || null,
             rate: pr.hourly_rate == null ? null : Number(pr.hourly_rate), amount: pr.amount == null ? null : Number(pr.amount),
             adjustment_reason: pr.adjustment_reason, approved_at: pr.approved_at, paid_at: pr.paid_at, payment_ref: pr.payment_ref }
         : { approved: false, ...calc },
@@ -123,6 +125,24 @@ async function loadTrips(where, params, q = db) {
 // Latest early start request of a trip, as the screens show it
 const earlyOf = (x) => (x ? { id: x.id, status: x.status, reason: x.reason, decline_reason: x.decline_reason,
   decided_by_name: x.decided_by_name || null, decided_at: x.decided_at, created_at: x.created_at } : null);
+
+// A trip with a standard route is paid the flat route fee by default; the time-based amount stays visible as the
+// alternative (hourly_amount). Approved trips keep what was approved. Safe to call more than once.
+function routePay(trips) {
+  trips.forEach((t) => {
+    if (!t.pay || t.pay.approved || t.pay.mode) return;
+    t.pay.hourly_amount = t.pay.amount == null ? null : t.pay.amount;
+    t.pay.mode = t.route ? 'route' : 'hourly';
+    if (t.route) t.pay.amount = t.route.total;
+  });
+  return trips;
+}
+// Fee amounts and fuel details are for the pay roles only. Everyone else gets the route and crew without money.
+function hideFees(req, trips) {
+  if (req.perms.has('pay.view') || req.perms.has('pay.approve')) return trips;
+  trips.forEach((t) => { t.route = null; if (t.pay && t.pay.route) t.pay.route = null; });
+  return trips;
+}
 
 // Logistics views count a team trip once: keep one row per team (the first one) and show both driver names.
 function collapseTeams(list) {
@@ -271,11 +291,11 @@ r.get('/trips', wrap(async (req, res) => {
   const list = await loadTrips(cond.length ? cond.join(' and ') : 'true', params);
   // Live trips, Receiving and the full Trip History count a team trip once. A driver's own lists keep their own row.
   const once = scope === 'board' || scope === 'receipt' || (scope === 'history' && p.has('history.all') && !driver);
-  res.json(once ? collapseTeams(list) : list);
+  res.json(hideFees(req, routePay(once ? collapseTeams(list) : list)));
 }));
 
 r.get('/trips/:id', wrap(async (req, res) => {
-  res.json(await tripFor(req, int(req.params.id, 'id', { min: 1 })));
+  res.json(hideFees(req, routePay([await tripFor(req, int(req.params.id, 'id', { min: 1 }))]))[0]);
 }));
 
 // ---------- dispatch ----------
@@ -293,6 +313,8 @@ r.post('/trips', requireAny('dispatch.edit'), wrap(async (req, res) => {
     planned: when(b.planned_departure, 'planned departure'),
     hours: num(b.planned_hours, 'estimated hours', { min: 0, max: 48, optional: true }),
     cargo: str(b.cargo_ref, 'cargo / PO number', { max: 100, optional: true }),
+    route: b.route_id ? str(b.route_id, 'route', { max: 40 }) : null,
+    crew: oneOf(b.crew || (driver2 ? 'team' : 'single'), 'driver type', Object.keys(L.CREWS)),
   };
   // The scheduler saw the "already on a trip" warning and chose Create anyway
   const confirmed = b.confirm === true;
@@ -305,6 +327,7 @@ r.post('/trips', requireAny('dispatch.edit'), wrap(async (req, res) => {
     // The truck must be an active one from the Trucks list; its type is used when none is picked
     const { rows: [truck] } = await q.query('select plate, vehicle_type from trucks where lower(plate) = lower($1) and active', [v.vehicle]);
     if (!truck) throw new Bad('Pick a truck from the list, or add its plate with the Add button.');
+    if (v.route && !L.routeById((await getSettings(q)).route_rates, v.route)) throw new Bad('That route is not in the rate table.');
     v.vehicle = truck.plate;
     if (!v.vehicle_type && truck.vehicle_type) v.vehicle_type = truck.vehicle_type;
     if (v.vehicle_type) {
@@ -326,9 +349,9 @@ r.post('/trips', requireAny('dispatch.edit'), wrap(async (req, res) => {
     const { rows: [{ n }] } = await q.query(`select count(*)::int + 1 as n from trips where created_at::date = now()::date`);
     const tripNo = `T${new Date().toISOString().slice(2, 10).replace(/-/g, '')}-${String(n).padStart(3, '0')}`;
     const ins = (no, driver) => q.query(
-      `insert into trips(trip_no, driver_id, vehicle, vehicle_type, pickup_location, destination, planned_departure, planned_hours, cargo_ref, created_by)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id, trip_no`,
-      [no, driver, v.vehicle, v.vehicle_type, v.pickup, v.dest, v.planned, v.hours, v.cargo, req.user.id]).then((x) => x.rows[0]);
+      `insert into trips(trip_no, driver_id, vehicle, vehicle_type, pickup_location, destination, planned_departure, planned_hours, cargo_ref, route_id, crew, created_by)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning id, trip_no`,
+      [no, driver, v.vehicle, v.vehicle_type, v.pickup, v.dest, v.planned, v.hours, v.cargo, v.route, v.crew, req.user.id]).then((x) => x.rows[0]);
     const t = await ins(tripNo, driverId);
     const warned = conflicts.length ? { created_despite: conflicts.map((c) => c.trip_no) } : {};
     await audit(q, req, 'trip.create', 'trip', t.id, { trip_no: t.trip_no, driver_id: driverId, ...v, ...warned });
@@ -610,6 +633,13 @@ r.post('/trips/:id/receipt', requireAny('receipt.edit'), wrap(async (req, res) =
     return { species, lot, lb, tonnes: Math.round(lb / L.LB_PER_TONNE * 1000) / 1000, unit, count };
   });
   if (!items.length) throw new Bad('Please enter at least one fish line (species, lot number, weight).');
+  // Several lots per truck are fine; the same lot number twice in one receipt is a typo
+  const lotSeen = new Set();
+  for (const x of items) {
+    const k = x.lot.toLowerCase();
+    if (lotSeen.has(k)) throw new Bad(`Lot number ${x.lot} is entered twice.`);
+    lotSeen.add(k);
+  }
   // Received date and time: defaults to now; may be entered for the past 7 days, never the future
   const at = b.received_at ? when(b.received_at, 'received time') : new Date().toISOString();
   const atMs = new Date(at).getTime();
@@ -805,7 +835,8 @@ async function withDriverPay(trips, q = db, override = {}) {
     L.applyDriverPay(ctx, d.pay_profile, d.driver_rate != null ? d.driver_rate : settings.hourly_rate, settings);
     list.forEach((t) => { const c = ctx.find((x) => x.id === t.id); if (c) t.pay = c.pay; });
   }
-  return trips;
+  trips.forEach((t) => { if (t.pay && !t.pay.approved) delete t.pay.mode; });
+  return routePay(trips);
 }
 
 // Stat holidays a driver did not work: computed (not approved yet) for the last 45 days, plus approved ones in the period
@@ -945,10 +976,39 @@ async function approveTrip(q, req, id, b, approvedAt) {
   if (!['returned', 'received'].includes(trip.status)) throw new Bad('This trip is not waiting for pay approval.', 409);
   if (trip.pending_corrections) throw new Bad('This trip has an open correction request. Resolve it before approving.', 409);
   const settings = await getSettings(q);
+  // Payroll can fix the route or driver type here (for example Dispatch picked the wrong one)
+  const routeIn = b.route_id === undefined ? trip.route_id : String(b.route_id || '');
+  const crewIn = b.crew === undefined ? trip.crew : oneOf(b.crew, 'driver type', Object.keys(L.CREWS));
+  if (routeIn && !L.routeById(settings.route_rates, routeIn)) throw new Bad('That route is not in the rate table.');
+  if ((routeIn || null) !== (trip.route_id || null) || crewIn !== trip.crew) {
+    await q.query('update trips set route_id = $2, crew = $3 where id = $1', [id, routeIn || null, crewIn]);
+    await audit(q, req, 'trip.route', 'trip', id, { before: { route_id: trip.route_id, crew: trip.crew }, after: { route_id: routeIn || null, crew: crewIn } });
+    trip.route_id = routeIn || null; trip.crew = crewIn; trip.route = L.routeFee(L.routeById(settings.route_rates, trip.route_id), crewIn);
+  }
+  const mode = oneOf(b.mode || (trip.route ? 'route' : 'hourly'), 'pay type', Object.keys(L.PAY_MODES));
   // Break paid because the driver stayed on call: chosen per trip, otherwise the driver's default
   const mealPaid = b.meal_paid == null ? trip.pay_profile.meal_paid : bool(b.meal_paid, false);
   const calc = L.computePay(trip.times.depart, trip.times.return, payCfg(settings, trip.driver_rate, trip.pay_profile), { mealPaid });
   if (calc.recorded == null || calc.recorded <= 0) throw new Bad('Accept/Finish times are not valid, so this trip cannot be approved. Fix them with a correction request.', 409);
+  if (mode !== 'hourly') {
+    // Flat route fee or a manual amount: no hourly math (overtime, holiday, vacation) on this trip
+    let amount; let reason = null; let detail = null;
+    if (mode === 'route') {
+      if (!trip.route) throw new Bad('Choose a route for this trip first, or use Hourly or Manual.', 409);
+      amount = trip.route.total; detail = trip.route;
+    } else {
+      amount = num(b.manual_amount, 'amount', { min: 0, max: 100000 });
+      reason = str(b.reason, 'a reason for the manual amount', { max: 500 });
+    }
+    await q.query(
+      `insert into pay_records(trip_id, recorded_minutes, recognized_minutes, ot_minutes, stat_minutes, double_minutes, callin_minutes, meal_paid,
+         hourly_rate, vacation_pay, amount, adjustment_reason, pay_mode, rate_detail, approved_by, approved_at)
+       values ($1,$2,$3,0,0,0,0,$4,null,0,$5,$6,$7,$8,$9,coalesce($10::timestamptz, now()))`,
+      [id, calc.recorded, calc.recognized, !!calc.meal_paid, amount, reason, mode, detail ? JSON.stringify(detail) : null, req.user.id, approvedAt || null]);
+    await q.query(`update trips set status = 'approved' where id = $1`, [id]);
+    await audit(q, req, 'pay.approve', 'trip', id, { mode, recorded: calc.recorded, recognized: calc.recognized, amount, route: detail, reason });
+    return { amount, recognized: calc.recognized, mode };
+  }
   let reason = null;
   const ov = { [id]: calc.recognized };
   if (override != null && override !== calc.recognized) {
@@ -956,17 +1016,17 @@ async function approveTrip(q, req, id, b, approvedAt) {
     ov[id] = override;
   }
   const [p] = (await withDriverPay([trip], q, ov)).map((t) => t.pay);
-  if (p.rate == null || p.amount == null) throw new Bad(`No hourly rate for ${trip.driver_name} yet. Set it on the Drivers page.`, 409);
+  if (p.rate == null || p.hourly_amount == null) throw new Bad(`No hourly rate for ${trip.driver_name} yet. Set it on the Drivers page.`, 409);
   if (p.rate < L.rulesOf(settings).min_wage) throw new Bad(`${trip.driver_name}'s hourly rate is below the minimum wage in Pay rules. Fix it on the Drivers page first.`, 409);
   await q.query(
     `insert into pay_records(trip_id, recorded_minutes, recognized_minutes, ot_minutes, stat_minutes, double_minutes, callin_minutes, meal_paid,
        hourly_rate, vacation_pay, amount, adjustment_reason, approved_by, approved_at)
      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::timestamptz, now()))`,
-    [id, calc.recorded, p.recognized, p.ot || 0, p.stat || 0, p.dbl || 0, p.callin || 0, !!calc.meal_paid, p.rate, p.vacation || 0, p.amount, reason, req.user.id, approvedAt || null]);
+    [id, calc.recorded, p.recognized, p.ot || 0, p.stat || 0, p.dbl || 0, p.callin || 0, !!calc.meal_paid, p.rate, p.vacation || 0, p.hourly_amount, reason, req.user.id, approvedAt || null]);
   await q.query(`update trips set status = 'approved' where id = $1`, [id]);
   await audit(q, req, 'pay.approve', 'trip', id, { recorded: calc.recorded, recognized: p.recognized, ot: p.ot, stat: p.stat, double: p.dbl, callin: p.callin,
-    meal_paid: !!calc.meal_paid, rate: p.rate, vacation: p.vacation, amount: p.amount, rule: p.ot_rule, reason });
-  return { amount: p.amount, recognized: p.recognized };
+    meal_paid: !!calc.meal_paid, rate: p.rate, vacation: p.vacation, amount: p.hourly_amount, rule: p.ot_rule, reason, mode });
+  return { amount: p.hourly_amount, recognized: p.recognized, mode };
 }
 
 // ---------- payouts (accounting) ----------
@@ -1078,11 +1138,11 @@ const csvCell = (v) => {
 r.get('/payout/export.csv', requireAny('payout.view', 'payout.edit'), wrap(async (req, res) => {
   const rows = await payoutRows(req);
   const head = ['Trip No', 'Driver', 'Vehicle', 'Destination', 'Planned Departure', 'Recorded (min)', 'Paid (min)', 'Overtime (min)', 'Stat Holiday (min)',
-    'Minimum Pay Top-up (min)', 'Hourly Rate', 'Vacation Pay', 'Amount', 'Est. Deductions', 'Est. Net', 'Note', 'Approved By', 'Approved At', 'Paid At', 'Payment Ref', 'Team With', 'Vehicle Type'];
+    'Minimum Pay Top-up (min)', 'Pay Type', 'Hourly Rate', 'Vacation Pay', 'Amount', 'Est. Deductions', 'Est. Net', 'Note', 'Approved By', 'Approved At', 'Paid At', 'Payment Ref', 'Team With', 'Vehicle Type'];
   const lines = [head.map(csvCell).join(',')].concat(rows.map((x) => [
     x.trip_no, x.driver_name, x.vehicle, x.destination, x.planned_departure, x.recorded_minutes, x.recognized_minutes, x.ot_minutes,
     x.kind === 'trip' ? (x.stat_minutes || 0) + (x.double_minutes || 0) : null, x.callin_minutes,
-    x.hourly_rate, x.vacation_pay, x.amount, x.deductions, x.net, x.adjustment_reason, x.approved_by_name, x.approved_at, x.paid_at, x.payment_ref, x.team_with, x.vehicle_type,
+    x.kind === 'trip' ? L.PAY_MODES[x.pay_mode || 'hourly'] : 'Stat holiday', x.hourly_rate, x.vacation_pay, x.amount, x.deductions, x.net, x.adjustment_reason, x.approved_by_name, x.approved_at, x.paid_at, x.payment_ref, x.team_with, x.vehicle_type,
   ].map(csvCell).join(',')));
   await audit(null, req, 'payout.export', 'payout', null, { rows: rows.length });
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
@@ -1092,6 +1152,33 @@ r.get('/payout/export.csv', requireAny('payout.view', 'payout.edit'), wrap(async
 
 // ---------- settings ----------
 r.get('/settings', requireAny('settings.view', 'settings.edit'), wrap(async (req, res) => res.json(await getSettings())));
+// ---------- route rates (flat driver fee per round trip, v0.8.7) ----------
+// Everyone who dispatches or approves pay needs the list; only Admin (settings.edit) can change it.
+r.get('/route-rates', requireAny('dispatch.view', 'dispatch.edit', 'pay.view', 'pay.approve', 'settings.view', 'settings.edit'),
+  wrap(async (req, res) => res.json((await getSettings()).route_rates)));
+r.put('/route-rates', requireAny('settings.edit'), wrap(async (req, res) => {
+  const list = Array.isArray((req.body || {}).routes) ? req.body.routes : null;
+  if (!list || list.length > 30) throw new Bad('Send the list of routes (up to 30).');
+  const used = new Set();
+  const next = list.map((x) => {
+    x = x || {};
+    const name = str(x.name, 'route name', { max: 40 });
+    const slug = /^[a-z0-9-]{1,40}$/.test(String(x.id || '')) ? x.id : name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'route';
+    let id = slug; for (let n = 2; used.has(id); n++) id = `${slug.slice(0, 36)}-${n}`;
+    used.add(id);
+    const m = (k, label) => num(x[k] === '' || x[k] == null ? 0 : x[k], label, { min: 0, max: 100000 });
+    return { id, name, single: m('single', 'single driver fee'), team: m('team', 'team driver fee'), food_single: m('food_single', 'single driver food'),
+      food_team: m('food_team', 'team driver food'), fuel_amount: m('fuel_amount', 'fuel amount'), fuel_liters: m('fuel_liters', 'fuel liters') };
+  });
+  if (new Set(next.map((x) => x.name.toLowerCase())).size !== next.length) throw new Bad('Two routes have the same name.');
+  await db.tx(async (q) => {
+    const before = (await getSettings(q)).route_rates;
+    await q.query(`insert into settings(key, value) values ('route_rates',$1) on conflict (key) do update set value = excluded.value`, [JSON.stringify(next)]);
+    await audit(q, req, 'settings.route_rates', 'settings', null, { before, after: next });
+  });
+  res.json(next);
+}));
+
 r.put('/settings', requireAny('settings.edit'), wrap(async (req, res) => {
   const b = req.body || {};
   // Company hourly rate and meal break are set with the other pay rules (PUT /pay/rules)

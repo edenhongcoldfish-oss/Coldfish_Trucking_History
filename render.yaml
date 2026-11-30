@@ -7,7 +7,7 @@ services:
     plan: free
     # The empty database is created during the build: creating it at start-up needs more than the 512 MB free plan
     buildCommand: npm ci --omit=dev && node src/prepare-db.js
-    startCommand: node src/server.js
+    startCommand: node --max-old-space-size=192 src/server.js
     healthCheckPath: /healthz
     autoDeploy: true
     envVars:

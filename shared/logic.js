@@ -6,7 +6,7 @@
   'use strict';
 
   // Bump on every release. The browser compares it with the server's copy to spot a server that was not restarted.
-  const APP_VERSION = '0.8.4';
+  const APP_VERSION = '0.8.7';
   // Main species shown as quick picks in Receiving (anything else goes under Other)
   const MAIN_SPECIES = ['Black Cod', 'Halibut', 'Salmon'];
   // Receiving: average weight of one packing unit, used to count cases/totes from the total weight.
@@ -497,6 +497,26 @@
     return { lines, total, net: round2((Number(amount) || 0) - total) };
   }
 
+  // ---------- route rates (flat driver fee per round trip, v0.8.7) ----------
+  // The ONE place the company's standard driver fees live. Admin edits them in Settings (stored in the database);
+  // these values are the defaults. Fuel is information only, it is not part of the driver's pay.
+  const CREWS = { single: 'Single driver', team: 'Team driver' };
+  const DEFAULT_ROUTE_RATES = [
+    { id: 'makkah-portland', name: 'Makkah / Portland', single: 900, team: 1200, food_single: 0, food_team: 0, fuel_amount: 950, fuel_liters: 450 },
+    { id: 'rupert', name: 'Rupert', single: 1800, team: 2400, food_single: 150, food_team: 300, fuel_amount: 3280, fuel_liters: 1600 },
+  ];
+  const PAY_MODES = { route: 'Route rate', hourly: 'Hourly (time-based)', manual: 'Manual amount' };
+  function routeById(rates, id) { return (rates || []).find((r) => r.id === id) || null; }
+  // route: one entry of the rate table (or null); crew: 'single' | 'team'. Returns the flat fee, or null when there is no rate.
+  function routeFee(route, crew) {
+    if (!route) return null;
+    const team = crew === 'team';
+    const fee = Number(team ? route.team : route.single) || 0;
+    const food = Number(team ? route.food_team : route.food_single) || 0;
+    return { route_id: route.id, route_name: route.name, crew: team ? 'team' : 'single', fee, food, total: round2(fee + food),
+      fuel_amount: route.fuel_amount == null ? null : Number(route.fuel_amount), fuel_liters: route.fuel_liters == null ? null : Number(route.fuel_liters) };
+  }
+
   // ---------- Today: what needs someone's action right now ----------
   // ctx: { perms: Set, userId, trips (API trips, not paid/cancelled), corrections (pending/first_approved), settings, now }
   function todayItems(ctx) {
@@ -557,6 +577,7 @@
     payHistoryRows,
     APP_VERSION, MAIN_SPECIES, PACK_UNITS, LB_PER_TONNE, countFromWeight, lbOf, countText, orderOk, ROLES, ROLE_PERMS, ALL_PERMS, PAGES, EVENT_LABELS, BUTTON_LABELS, DRIVER_EVENTS, STATUS_LABELS, NEXT_EVENT,
     ALLOWED_EVENTS, ACTIVE_STATUSES, acceptOpensAt,
+    CREWS, DEFAULT_ROUTE_RATES, PAY_MODES, routeById, routeFee,
     normPlate, DEFAULT_TRIP_HOURS, RUNNING_STATUSES, tripWindow, tripConflicts, BUSY_MSG, currentTrip, FINISH_FIRST_MSG,
     STATUS_AFTER, DEFAULT_SETTINGS, permsFor, can, pagesFor, minutesBetween, roundMinutes,
     computePay, effectiveTimes, flags,

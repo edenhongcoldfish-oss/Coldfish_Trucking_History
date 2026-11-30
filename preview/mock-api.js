@@ -340,6 +340,7 @@
         return { species, lot, lb, tonnes: Math.round(lb / L.LB_PER_TONNE * 1000) / 1000, unit, count };
       });
       if (!items.length) throw new E('Please enter at least one fish species and lot number.');
+      const lotSeen = new Set(); items.forEach((x) => { const k = x.lot.toLowerCase(); if (lotSeen.has(k)) throw new E(`Lot number ${x.lot} is entered twice.`); lotSeen.add(k); });
       const at = b.received_at || new Date().toISOString();
       if (new Date(at) > Date.now() + 5 * 60000 || new Date(at) < Date.now() - 7 * 864e5) throw new E('Received time must be within the last 7 days.');
       grp.forEach((x) => {

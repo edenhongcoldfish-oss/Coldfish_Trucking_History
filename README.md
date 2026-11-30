@@ -87,6 +87,19 @@ long trip, Finish/receiving mismatch, open correction.
 - **Assign trips** picks the truck from this list (Truck (licence plate) dropdown, with an **Add** button). Picking a truck fills in its vehicle type. The server only accepts active trucks from the list.
 - Trips keep the plate text they were assigned with, so renaming or turning off a truck never changes history. On the first start of v0.8.3 the list is filled from the plates already used on trips (turn off any test entries).
 
+## Small hosts and the empty database template (v0.8.5)
+- A brand-new embedded database is unpacked from `src/empty-db.tar.gz` instead of being created from scratch, because creating one (Postgres initdb) needs over 400 MB and the Render free plan stops the app at 512 MB. Start-up now peaks at about 165-260 MB.
+- **After changing `src/schema.sql`, run `npm run db-template`** to rebuild the template (older templates still work: the start-up migrations add newer tables). If the template cannot be used the app falls back to creating the database normally.
+
+## Several lots per truck (v0.8.6)
+- In Receiving each lot is its own card (Lot 1, Lot 2 ...) with its fish, lot number, weight and Case/Tote count. **Add lot** adds a card, **Remove lot** removes one, and the total weight is shown. The same lot number twice in one receipt is refused.
+- Phone test: `apptest/start-phone-test.bat` (folder next to trucking-app) starts the app for the Wi-Fi network with demo data and prints the address to open on a phone.
+
+## Route rates: flat driver fee per round trip (v0.8.7)
+- **Settings > Route rates** (Admin): per route a single-driver fee, team-driver fee, food allowance for each, and fuel ($ and litres, information only, never paid to the driver). Starts with Makkah / Portland (900 / 1,200) and Rupert (1,800 + 150 food / 2,400 + 300 food).
+- **Assign trips**: pick the route (optional). A team trip (second driver) uses the team fee for each driver; no route means hourly pay as before.
+- **Pay**: a route trip shows the route fee by default. When approving, Payroll chooses **Route rate**, **Hourly** (time-based, BC rules) or **Manual** (amount + reason), and can fix the route or driver type. The approved fee is stored with the trip, so later rate changes never change approved pay. Drivers and non-pay roles do not see fees or fuel on trips. Payout CSV has a Pay Type column.
+
 ## Accounts and sign-in
 
 - **Demo mode** (`npm run demo`, start.bat): demo accounts and sample data, demo buttons on the sign-in page, a "Demo" badge on screen.
