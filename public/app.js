@@ -84,7 +84,7 @@
     });
     return svg;
   }
-  const PAGE_ICON = { early: 'play', trucks: 'truck', today: 'home', guide: 'help', my: 'route', dispatch: 'plus', board: 'board', receipt: 'box', corrections: 'edit', history: 'clock', pay: 'dollar', drivers: 'users', payout: 'cash', payhist: 'list', addresses: 'pin', settings: 'sliders', users: 'users', audit: 'shield' };
+  const PAGE_ICON = { fees: 'dollar', early: 'play', trucks: 'truck', today: 'home', guide: 'help', my: 'route', dispatch: 'plus', board: 'board', receipt: 'box', corrections: 'edit', history: 'clock', pay: 'dollar', drivers: 'users', payout: 'cash', payhist: 'list', addresses: 'pin', settings: 'sliders', users: 'users', audit: 'shield' };
   const pageHead = (title, sub, ...actions) => h('div', { class: 'page-head' }, h('div', null, h('h1', null, title), sub ? h('p', { class: 'sub' }, sub) : null), actions.length ? h('div', { class: 'row' }, actions) : null);
   const emptyBox = (text, ic) => h('div', { class: 'card empty' }, icon(ic || 'inbox'), h('span', null, text));
   const statCard = (label, value, ic, tone, foot) => h('div', { class: 'card stat-card' }, h('div', { class: 'stat-ico ' + (tone || '') }, icon(ic)),
@@ -382,6 +382,38 @@
       onclick: () => { TAB_STATE[id] = k; route(); } }, `${label} (${list.length})`)));
   }
 
+  // ---------- driver fee cards (route rates as one-tap buttons) ----------
+  // One card per route showing its rate table (single, team, food, fuel), plus "Hourly". The line that applies
+  // (single or team) is highlighted. getCrew() says which one applies right now.
+  function feeLines(r, crew) {
+    const line = (label, val, on, info) => h('div', { class: 'fee-line' + (on ? ' applies' : '') + (info ? ' info' : '') }, h('span', null, label), h('b', { class: 'mono' }, val));
+    const amt = (fee, food) => `${money(fee)}${Number(food) ? ` + food ${money(food)}` : ''}`;
+    return [
+      line('Single driver (round trip)', amt(r.single, r.food_single), crew === 'single'),
+      line('Team driver (round trip)', amt(r.team, r.food_team), crew === 'team'),
+      line('Fuel (round trip, info only)', `${money(r.fuel_amount)} / ${Number(r.fuel_liters || 0).toLocaleString('en-CA')} L`, false, true),
+    ];
+  }
+  function feePicker(routes, { value = '', getCrew = () => 'single', onPick = () => {} } = {}) {
+    let cur = value || '';
+    const box = h('div', { class: 'fee-cards', role: 'radiogroup', 'aria-label': 'Driver fee' });
+    const draw = () => {
+      const crew = getCrew();
+      box.replaceChildren(...routes.map((r) => h('button', { type: 'button', role: 'radio', class: 'fee-card' + (cur === r.id ? ' on' : ''), 'aria-checked': cur === r.id ? 'true' : 'false',
+        onclick: () => { cur = cur === r.id ? '' : r.id; draw(); onPick(cur); } },
+        h('div', { class: 'fee-head' }, h('b', null, r.name), cur === r.id ? h('span', { class: 'chip ok' }, icon('check', 'sm'), 'Selected') : null),
+        feeLines(r, crew))),
+        h('button', { type: 'button', role: 'radio', class: 'fee-card hourly' + (cur === '' ? ' on' : ''), 'aria-checked': cur === '' ? 'true' : 'false',
+          onclick: () => { cur = ''; draw(); onPick(cur); } },
+          h('div', { class: 'fee-head' }, h('b', null, 'No standard fee'), cur === '' ? h('span', { class: 'chip ok' }, icon('check', 'sm'), 'Selected') : null),
+          h('div', { class: 'small muted' }, 'Paid by the hour (time-based).')));
+    };
+    draw();
+    box.value = () => cur;
+    box.redraw = draw;
+    return box;
+  }
+
   // ---------- page: Early start requests (Scheduler / Admin) ----------
   // Drivers ask to accept before the accept window opens. Waiting ones first, then the last 7 days.
   async function pageEarly(main) {
@@ -457,8 +489,11 @@
         planned_departure: h('input', { type: 'datetime-local', value: toLocalInput(Date.now() + 3600000) }),
         planned_hours: h('input', { type: 'number', min: 0, max: 48, step: 0.5, placeholder: `${L.DEFAULT_TRIP_HOURS} if blank` }),
         cargo_ref: h('input', { placeholder: 'PO-…', maxlength: 100 }),
-        route_id: h('select', null, h('option', { value: '' }, 'No standard route (hourly pay)'), routes.map((r) => h('option', { value: r.id }, r.name))),
       };
+      // Driver fee: one tap on a route card. A second driver means the team fee applies (highlighted on the card).
+      const crewNow = () => (f.second_driver_id.value ? 'team' : 'single');
+      const fees = feePicker(routes, { getCrew: crewNow });
+      f.second_driver_id.addEventListener('change', () => fees.redraw());
       // One button: add a new vehicle type to the list (Scheduler / Admin)
       async function addVehicleType() {
         const name = await ask('New vehicle type', { input: true, ok: 'Add', text: 'For example: 15 ton truck, Van. It is added to the list for everyone who assigns trips.' });
@@ -487,7 +522,7 @@
         const body = {
           driver_id: f.driver_id.value, second_driver_id: f.second_driver_id.value || null, vehicle_type: f.vehicle_type.value || null, vehicle: f.vehicle.value, pickup_location: f.pickup_location.value, destination: f.destination.value,
           planned_departure: f.planned_departure.value ? new Date(f.planned_departure.value).toISOString() : '',
-          planned_hours: f.planned_hours.value || null, cargo_ref: f.cargo_ref.value, route_id: f.route_id.value || null,
+          planned_hours: f.planned_hours.value || null, cargo_ref: f.cargo_ref.value, route_id: fees.value() || null,
         };
         if (busy) return; // ignore double taps
         let clash = null;
@@ -516,9 +551,9 @@
         h('label', { class: 'f' }, 'Planned start', f.planned_departure,
           h('span', { class: 'small muted hint' }, `Drivers can accept ${me.accept_early_min != null ? me.accept_early_min : L.DEFAULT_SETTINGS.accept_early_min} minutes before this time.`)),
         h('label', { class: 'f' }, 'Estimated hours (optional)', f.planned_hours),
-        routes.length ? h('label', { class: 'f' }, 'Route (sets the standard driver fee)', f.route_id,
-          h('span', { class: 'small muted hint' }, 'A team trip (second driver) uses the team fee.')) : null,
-        h('label', { class: routes.length ? 'f' : 'f span2' }, 'PO / note (optional)', f.cargo_ref),
+        h('label', { class: 'f span2' }, 'PO / note (optional)', f.cargo_ref),
+        routes.length ? h('div', { class: 'f span2' }, h('span', { class: 'flabel' }, 'Driver fee (tap the route)'), fees,
+          h('span', { class: 'small muted hint' }, 'With a second driver the team fee applies to each driver. Fees are changed on the Driver fees page.')) : null,
         h('button', { class: 'btn primary', onclick: createTrip },
           'Create trip'))));
       main.lastChild.querySelector('.form.two > button').classList.add('span2');
@@ -1016,9 +1051,14 @@
   async function approveForm(t) {
     const rates = await api('GET', '/route-rates').catch(() => []);
     let mode = t.pay.mode || (t.route ? 'route' : 'hourly');
-    const routeSel = h('select', null, h('option', { value: '' }, 'No route'), rates.map((r) => h('option', { value: r.id }, r.name)));
-    const crewSel = h('select', null, Object.entries(L.CREWS).map(([v, l]) => h('option', { value: v }, l)));
-    routeSel.value = t.route_id || ''; crewSel.value = t.crew || 'single';
+    let crew = t.crew || 'single';
+    const crewSeg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Driver type' });
+    const routeCards = feePicker(rates, { value: t.route_id || '', getCrew: () => crew, onPick: () => drawInfo() });
+    const routeSel = { get value() { return routeCards.value(); } };
+    const crewSel = { get value() { return crew; } };
+    const drawCrew = () => crewSeg.querySelectorAll('button').forEach((b) => { const on = b.dataset.crew === crew; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
+    Object.entries(L.CREWS).forEach(([v, l]) => crewSeg.append(h('button', { type: 'button', role: 'radio', 'data-crew': v, onclick: () => { crew = v; drawCrew(); routeCards.redraw(); drawInfo(); } }, l)));
+    drawCrew();
     const mins = h('input', { type: 'number', min: 0, max: 2880, value: t.pay.recognized });
     const reason = h('input', { placeholder: 'Required if you change paid minutes', maxlength: 500 });
     const amount = h('input', { type: 'number', min: 0, step: 0.01, placeholder: '0.00' });
@@ -1036,20 +1076,25 @@
           f.fuel_amount != null ? h('div', { class: 'small' }, `Fuel (information only, not part of the pay): ${money(f.fuel_amount)}${f.fuel_liters != null ? ` · ${f.fuel_liters} L` : ''}`) : null)
         : 'Choose a route to use the standard fee.');
     };
-    routeSel.addEventListener('change', drawInfo); crewSel.addEventListener('change', drawInfo); drawInfo();
+    drawInfo();
     const panels = {
-      route: h('div', { class: 'form one-col' }, h('label', { class: 'f' }, 'Route', routeSel), h('label', { class: 'f' }, 'Driver type', crewSel), info),
+      route: h('div', { class: 'form one-col' }, h('div', { class: 'f' }, h('span', { class: 'flabel' }, 'Driver type'), crewSeg), routeCards, info),
       hourly: h('div', { class: 'form one-col' },
         h('p', { class: 'small muted m0' }, t.pay.hourly_amount != null ? `Time-based amount: ${money(t.pay.hourly_amount)}` : 'Time-based pay from this driver\'s hourly rate.'),
         mealBox, h('label', { class: 'f' }, 'Paid minutes', mins), h('label', { class: 'f' }, 'Adjustment reason', reason)),
-      manual: h('div', { class: 'form one-col' }, h('label', { class: 'f' }, 'Amount (CAD)', amount), h('label', { class: 'f' }, 'Reason', mReason)),
+      manual: h('div', { class: 'form one-col' }, h('p', { class: 'small muted m0' }, 'Only for exceptions. The reason is kept with the approval.'),
+        h('label', { class: 'f' }, 'Amount (CAD)', amount), h('label', { class: 'f' }, 'Reason', mReason)),
     };
-    const seg = h('div', { class: 'seg seg3', role: 'radiogroup', 'aria-label': 'Pay type' });
+    // Route fee and Hourly are the normal choices. A manual amount is an exception, reached through a small link.
+    const seg = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Pay type' });
+    const manualLink = h('button', { type: 'button', class: 'linkbtn small' });
     const show = () => {
       seg.querySelectorAll('button').forEach((b) => { const on = b.dataset.mode === mode; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); });
       Object.entries(panels).forEach(([k, el]) => el.classList.toggle('hidden', k !== mode));
+      manualLink.textContent = mode === 'manual' ? 'Back to route fee / hourly' : 'Need a different amount? Set it manually';
     };
-    Object.entries({ route: 'Route rate', hourly: 'Hourly', manual: 'Manual' }).forEach(([v, l]) => seg.append(
+    manualLink.addEventListener('click', () => { mode = mode === 'manual' ? (t.route ? 'route' : 'hourly') : 'manual'; show(); });
+    Object.entries({ route: 'Route fee', hourly: 'Hourly' }).forEach(([v, l]) => seg.append(
       h('button', { type: 'button', role: 'radio', 'data-mode': v, onclick: () => { mode = v; show(); } }, l)));
     show();
     const body = () => {
@@ -1067,7 +1112,7 @@
       payLine(t),
       (t.pay.checks || []).length ? h('div', { class: 'row gap4 wrap my10' }, t.pay.checks.map((c) => h('span', { class: 'chip ' + c.tone }, c.text))) : null,
       t.flags.length ? h('div', { class: 'notice' }, 'This trip has warning flags. Check the notes and the receiving record.') : null,
-      h('div', { class: 'f my10' }, h('span', { class: 'flabel' }, 'Pay type'), seg), panels.route, panels.hourly, panels.manual,
+      h('div', { class: 'f my10' }, h('span', { class: 'flabel' }, 'Pay type'), seg), panels.route, panels.hourly, panels.manual, h('div', { class: 'mt12' }, manualLink),
       h('div', { class: 'form one-col' },
         h('p', { class: 'small muted' }, 'Approving locks this trip. Its time and amount can no longer change.'),
         h('button', { class: 'btn primary', onclick: async () => { const ok = await act(() => api('POST', `/pay/${t.id}/approve`, body()), 'Pay approved'); if (ok) close(); } }, 'Approve'))));
@@ -1235,6 +1280,19 @@
         h('button', { class: 'btn primary', onclick: () => act(() => api('PUT', '/route-rates', { routes: list.map(val) }), 'Route rates saved') }, 'Save route rates')) : null);
   }
 
+  // ---------- page: Driver fees (rate table; editing only in the Edit tab, Admin) ----------
+  let feesTab = 'table';
+  async function pageFees(main) {
+    const rates = await api('GET', '/route-rates');
+    const edit = can('settings.edit');
+    main.append(pageHead('Driver fees', 'Standard driver fee per round trip. Assign trips uses these as one-tap buttons; Payroll pays the fee unless a trip is switched to Hourly.'));
+    if (edit) main.append(h('div', { class: 'seg tabs3', role: 'tablist' }, [['table', 'Rate table'], ['edit', 'Edit rates']].map(([k, l]) => h('button', {
+      type: 'button', role: 'tab', class: feesTab === k ? 'on' : '', 'aria-selected': feesTab === k ? 'true' : 'false', onclick: () => { feesTab = k; route(); } }, l))));
+    if (edit && feesTab === 'edit') return main.append(await routeRatesCard(true));
+    main.append(h('div', { class: 'fee-cards static' }, rates.map((r) => h('div', { class: 'fee-card' }, h('div', { class: 'fee-head' }, h('b', null, r.name)), feeLines(r, null)))));
+    main.append(h('p', { class: 'small muted' }, 'Fuel is shown for planning only and is not paid to the driver. Changing a fee never changes pay that is already approved.'));
+  }
+
   async function pageSettings(main) {
     const s = await api('GET', '/settings');
     const edit = can('settings.edit');
@@ -1253,8 +1311,7 @@
         h('label', { class: 'f' }, 'Finish vs receiving warning (min)', f.mismatch_warn_min),
         h('label', { class: 'f' }, 'Accept opens before planned start (min)', f.accept_early_min),
         edit ? h('button', { class: 'btn primary', onclick: () => act(() => api('PUT', '/settings', Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]))), 'Settings saved') }, 'Save') : null)),
-      h('p', { class: 'small muted' }, 'The 13-hour default is based on the Canadian federal hours-of-service limit (about 13 driving hours per day). Please confirm against the current regulations.'),
-      await routeRatesCard(edit));
+      h('p', { class: 'small muted' }, 'The 13-hour default is based on the Canadian federal hours-of-service limit (about 13 driving hours per day). Please confirm against the current regulations.'));
     // Admin, local demo only: start the demo over before showing it to the next person
     if (me.demo_reset) main.append(h('div', { class: 'card mt12' }, h('h2', null, icon('undo', 'sm'), 'Demo data'),
       h('p', { class: 'sub mt0' }, 'Deletes everything entered during the demo and loads the sample trips again. Only in the demo, never on real data.'),
@@ -1579,7 +1636,7 @@
       h('div', { class: 'row mt12' }, h('button', { class: 'btn block', onclick: () => { close(); signOut(); } }, icon('logout', 'sm'), 'Sign out'))));
   }
 
-  const PAGE_FN = { today: pageToday, guide: pageGuide, my: pageMy, dispatch: pageDispatch, early: pageEarly, trucks: pageTrucks, board: pageBoard, receipt: pageReceipt, corrections: pageCorrections,
+  const PAGE_FN = { today: pageToday, guide: pageGuide, my: pageMy, dispatch: pageDispatch, early: pageEarly, trucks: pageTrucks, fees: pageFees, board: pageBoard, receipt: pageReceipt, corrections: pageCorrections,
     history: pageHistory, pay: pagePay, drivers: pageDrivers, payout: pagePayout, settings: pageSettings, users: pageUsers, audit: pageAudit,
     payhist: pagePayHist, addresses: pageAddresses };
 

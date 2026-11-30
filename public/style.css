@@ -411,3 +411,13 @@ label.f .hint{font-weight:500;font-size:.74rem;color:var(--muted)}
 .seg3 button.on{background:var(--brand);color:var(--brand-ink)}
 .rr-num{width:92px;min-width:0}
 .rr-name{min-width:160px}
+/* v0.8.8: driver fee cards */
+.fee-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+.fee-card{display:flex;flex-direction:column;gap:6px;text-align:left;padding:12px 14px;border:1.5px solid var(--line);border-radius:12px;background:var(--surface);color:inherit;font:inherit;cursor:pointer}
+.fee-cards.static .fee-card{cursor:default}
+.fee-card.on{border-color:var(--brand);background:var(--brand-soft);box-shadow:0 0 0 1px var(--brand) inset}
+.fee-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.fee-line{display:flex;justify-content:space-between;gap:10px;font-size:.84rem;padding:2px 6px;border-radius:6px}
+.fee-line.applies{background:var(--ok-soft);color:var(--ok)}
+.fee-line.info{color:var(--muted)}
+.linkbtn{background:none;border:0;padding:0;color:var(--brand);text-decoration:underline;cursor:pointer;font:inherit}

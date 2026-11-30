@@ -87,7 +87,7 @@ function logicChecks() {
   const [admin, d1, d2, sch, log, rec, pay, acc] = await Promise.all(
     ['admin', 'driver1', 'driver2', 'scheduler', 'logistics', 'logistics', 'payer', 'accounting'].map((u) => session(u)));
 
-  check('admin sees every page', admin.me.pages.length === 17, admin.me.pages.length);
+  check('admin sees every page', admin.me.pages.length === 18, admin.me.pages.length);
   // Demo data shows every stage of the flow: assigned -> on trip -> finished -> received -> pay approved -> paid
   const seeded = (await admin.call('GET', '/trips?scope=history')).data.filter((t) => /^T-DEMO-/.test(t.trip_no));
   const stages = seeded.reduce((m, t) => (m[t.status] = (m[t.status] || 0) + 1, m), {});
@@ -209,7 +209,7 @@ function logicChecks() {
   check('tonnes is still kept for reports', i0.tonnes === 4.423 && i1.tonnes === 1.25, tr.receipt.items);
   check('second receipt -> 409', (await rec.call('POST', `/trips/${tid}/receipt`, { result: 'ok', items: [{ species: 'x', lot: 'y', tonnes: 1 }] })).status === 409);
   // Jaskaran (demo account `logistics`) also has the Scheduler role; a Logistics-only person has no Dispatch
-  check('Jaskaran: Logistics + Scheduler pages', JSON.stringify(log.me.pages.map((p) => p.id)) === '["today","dispatch","early","board","receipt","corrections","history","addresses","trucks"]', log.me.pages.map((p) => p.id));
+  check('Jaskaran: Logistics + Scheduler pages', JSON.stringify(log.me.pages.map((p) => p.id)) === '["today","dispatch","early","board","receipt","corrections","history","addresses","trucks","fees"]', log.me.pages.map((p) => p.id));
   check('Jaskaran can assign trips (Scheduler role), still cannot approve pay', log.me.perms.includes('dispatch.edit') && (await log.call('POST', '/trips', {})).status === 400
     && (await log.call('POST', '/pay/1/approve', {})).status === 403);
   check('Logistics alone has no dispatch', !L.permsFor(['logistics']).has('dispatch.edit') && JSON.stringify(L.pagesFor(['logistics']).map((p) => p.id)) === '["today","receipt","history"]');
@@ -417,6 +417,9 @@ function logicChecks() {
   check('payroll reads the rate table', rates0.length === 2 && rates0.some((r) => r.id === 'rupert' && r.team === 2400 && r.food_team === 300), rates0);
   check('scheduler reads the rate table (for Assign trips)', (await sch.call('GET', '/route-rates')).status === 200);
   check('driver cannot read route rates -> 403', (await d1.call('GET', '/route-rates')).status === 403);
+  check('Driver fees page: scheduler and payroll have it, drivers and accounting do not', sch.me.pages.some((p) => p.id === 'fees') && pay.me.pages.some((p) => p.id === 'fees')
+    && !d1.me.pages.some((p) => p.id === 'fees') && !acc.me.pages.some((p) => p.id === 'fees'));
+  check('scheduler cannot edit route rates -> 403', (await sch.call('PUT', '/route-rates', { routes: rates0 })).status === 403);
   check('payroll cannot edit route rates -> 403', (await pay.call('PUT', '/route-rates', { routes: rates0 })).status === 403);
   const rtBase = { driver_id: d1.me.user.id, vehicle: 'TRK-T1', pickup_location: 'Route Pickup', destination: 'Company Yard', planned_hours: 1, confirm: true };
   const doTrip = async (extra, minutes) => {

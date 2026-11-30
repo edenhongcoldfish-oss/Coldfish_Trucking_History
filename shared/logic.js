@@ -6,7 +6,7 @@
   'use strict';
 
   // Bump on every release. The browser compares it with the server's copy to spot a server that was not restarted.
-  const APP_VERSION = '0.8.7';
+  const APP_VERSION = '0.8.8';
   // Main species shown as quick picks in Receiving (anything else goes under Other)
   const MAIN_SPECIES = ['Black Cod', 'Halibut', 'Salmon'];
   // Receiving: average weight of one packing unit, used to count cases/totes from the total weight.
@@ -90,6 +90,7 @@
     { id: 'payhist', label: 'Pay History', any: ['payhist.view'] },
     { id: 'addresses', label: 'Saved addresses', any: ['dispatch.edit'] },
     { id: 'trucks', label: 'Trucks', any: ['dispatch.edit'] },
+    { id: 'fees', label: 'Driver fees', any: ['dispatch.view', 'dispatch.edit', 'pay.view', 'pay.approve', 'settings.edit'] },
     { id: 'audit', label: 'Activity log', any: ['audit.view'] },
   ];
   function pagesFor(roles) {
