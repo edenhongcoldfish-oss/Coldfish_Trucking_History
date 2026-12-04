@@ -182,7 +182,7 @@
   function assertOrder(tripId, type, time) {
     const eff = L.effectiveTimes(S.events.filter((e) => e.trip_id === tripId));
     const times = {}; L.DRIVER_EVENTS.forEach((k) => { times[k] = eff[k] ? eff[k].occurred_at : null; }); times[type] = time;
-    if (!L.orderOk(times)) throw new E('Times are out of order. They must go Accept -> Pickup Done -> Finish.');
+    if (!L.orderOk(times)) throw new E('Times are out of order. They must go Accept, then Pickup done, then Finish.');
   }
   function payoutRows() {
     return S.pay.map((p) => { const t = S.trips.find((x) => x.id === p.trip_id);

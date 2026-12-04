@@ -31,22 +31,32 @@ function cookieOpts(remember) {
   };
 }
 
-// Per-IP login attempt limit (in memory). Move to DB/Redis if running several instances
+// Per-IP limit on FAILED sign-ins (in memory). Successful sign-ins are not counted, so a whole yard on one
+// Wi-Fi can sign in at shift start. Each account also locks itself after MAX_FAILS wrong passwords (below).
+// Move to DB/Redis if running several instances.
+const IP_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const IP_FAIL_MAX = 50;
 const attempts = new Map();
-function loginRateLimited(ip) {
+function ipFails(ip) {
   const now = Date.now();
-  const win = 15 * 60 * 1000;
-  const list = (attempts.get(ip) || []).filter((t) => now - t < win);
-  list.push(now);
+  const list = (attempts.get(ip) || []).filter((t) => now - t < IP_FAIL_WINDOW_MS);
   attempts.set(ip, list);
-  return list.length > 30;
+  return list;
 }
+// Minutes until this IP may try again, or 0 when it is not blocked
+function loginRateLimited(ip) {
+  const list = ipFails(ip);
+  if (list.length < IP_FAIL_MAX) return 0;
+  return Math.max(1, Math.ceil((list[0] + IP_FAIL_WINDOW_MS - Date.now()) / 60000));
+}
+function recordLoginFail(ip) { ipFails(ip).push(Date.now()); }
 
 async function login(req, res) {
   const username = typeof req.body.username === 'string' ? req.body.username.trim().toLowerCase() : '';
   const password = typeof req.body.password === 'string' ? req.body.password : '';
-  if (loginRateLimited(req.ip)) return res.status(429).json({ error: 'Too many attempts. Please try again later.' });
-  const fail = () => res.status(401).json({ error: 'Incorrect username or password.' });
+  const waitMin = loginRateLimited(req.ip);
+  if (waitMin) return res.status(429).json({ error: `Too many wrong passwords from this network. Try again in ${waitMin} minute${waitMin === 1 ? '' : 's'}.` });
+  const fail = () => { recordLoginFail(req.ip); return res.status(401).json({ error: 'Incorrect username or password.' }); };
   if (!username || !password || password.length > 200) return fail();
 
   const { rows } = await db.query('select * from users where username = $1', [username]);

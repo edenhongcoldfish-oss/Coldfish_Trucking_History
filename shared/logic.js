@@ -6,7 +6,7 @@
   'use strict';
 
   // Bump on every release. The browser compares it with the server's copy to spot a server that was not restarted.
-  const APP_VERSION = '0.8.9';
+  const APP_VERSION = '0.9.0';
   // Main species shown as quick picks in Receiving (anything else goes under Other)
   const MAIN_SPECIES = ['Black Cod', 'Halibut', 'Salmon'];
   // Receiving: average weight of one packing unit, used to count cases/totes from the total weight.
@@ -102,12 +102,12 @@
 
   // Driver flow: Accept (starts the trip and the pay clock) -> optional Pickup Done -> Finish (ends the trip).
   // Internal event keys stay 'depart' and 'return' so existing records and pay math keep working.
-  const EVENT_LABELS = { depart: 'Accepted', pickup_done: 'Pickup Done', return: 'Finished', receipt: 'Received' };
+  const EVENT_LABELS = { depart: 'Accepted', pickup_done: 'Picked up', return: 'Finished', receipt: 'Received' };
   const BUTTON_LABELS = { depart: 'Accept trip', pickup_done: 'Pickup done', return: 'Finish trip' };
   const DRIVER_EVENTS = ['depart', 'pickup_done', 'return'];
   const STATUS_LABELS = {
-    dispatched: 'Assigned', in_progress: 'On Trip', returning: 'Picked Up', returned: 'Finished',
-    received: 'Received', approved: 'Pay Approved', paid: 'Paid', cancelled: 'Cancelled',
+    dispatched: 'Assigned', in_progress: 'On the road', returning: 'Picked up', returned: 'Finished',
+    received: 'Received', approved: 'Pay approved', paid: 'Paid', cancelled: 'Cancelled',
   };
   // Statuses shown on the driver's My Trips page; finished trips move to Trip History
   const ACTIVE_STATUSES = ['dispatched', 'in_progress', 'returning'];

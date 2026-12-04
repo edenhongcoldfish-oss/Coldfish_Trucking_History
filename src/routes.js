@@ -21,23 +21,23 @@ function str(v, name, { min = 1, max = 200, optional = false } = {}) {
 function int(v, name, { min = 0, max = 1e9, optional = false } = {}) {
   if (v == null || v === '') { if (optional) return null; throw new Bad(`Please enter ${name}.`); }
   const n = Number(v);
-  if (!Number.isInteger(n) || n < min || n > max) throw new Bad(`${name} is not a valid value.`);
+  if (!Number.isInteger(n) || n < min || n > max) throw new Bad(`Check ${name}: use a whole number from ${min.toLocaleString('en-CA')} to ${max.toLocaleString('en-CA')}.`);
   return n;
 }
 function num(v, name, { min = 0, max = 1e6, optional = false } = {}) {
   if (v == null || v === '') { if (optional) return null; throw new Bad(`Please enter ${name}.`); }
   const n = Number(v);
-  if (!Number.isFinite(n) || n < min || n > max) throw new Bad(`${name} is not a valid value.`);
+  if (!Number.isFinite(n) || n < min || n > max) throw new Bad(`Check ${name}: use a number from ${min.toLocaleString('en-CA')} to ${max.toLocaleString('en-CA')}.`);
   return n;
 }
 function when(v, name, { optional = false } = {}) {
   if (v == null || v === '') { if (optional) return null; throw new Bad(`Please enter ${name}.`); }
   const d = new Date(v);
-  if (typeof v !== 'string' || isNaN(d)) throw new Bad(`${name} is not a valid date.`);
+  if (typeof v !== 'string' || isNaN(d)) throw new Bad(`Check ${name}: pick a date and time.`);
   return d.toISOString();
 }
 function oneOf(v, name, list) {
-  if (!list.includes(v)) throw new Bad(`${name} is not a valid value.`);
+  if (!list.includes(v)) throw new Bad(`Please choose ${name} from the list.`);
   return v;
 }
 const notFound = () => new Bad('Not found.', 404);
@@ -509,6 +509,8 @@ r.post('/trips/:id/cancel', requireAny('dispatch.edit'), wrap(async (req, res) =
   res.json({ ok: true });
 }));
 
+const QUEUED_TAP_MAX_MS = 12 * 3600000; // a tap saved on the phone while offline is still accepted this long
+
 // ---------- driver buttons ----------
 // Times come from the server clock. The app waits 10 seconds before sending Accept/Finish (so the driver can undo),
 // so it sends the moment of the tap; the server accepts it only if it is at most 2 minutes old and not in the future.
@@ -516,10 +518,13 @@ r.post('/trips/:id/events', requireAny('trip.own'), wrap(async (req, res) => {
   const id = int(req.params.id, 'id', { min: 1 });
   const type = oneOf((req.body || {}).type, 'type', L.DRIVER_EVENTS);
   const tapped = (req.body || {}).at;
+  // queued: the phone had no signal and kept the tap; it is sent later with the real tap time (flagged in the audit log)
+  const queued = (req.body || {}).queued === true;
   let at = null;
   if (tapped != null) {
     const ms = new Date(String(tapped)).getTime();
-    if (Number.isFinite(ms) && ms <= Date.now() + 5000 && ms >= Date.now() - 120000) at = new Date(Math.min(ms, Date.now())).toISOString();
+    const oldest = Date.now() - (queued ? QUEUED_TAP_MAX_MS : 120000);
+    if (Number.isFinite(ms) && ms <= Date.now() + 5000 && ms >= oldest) at = new Date(Math.min(ms, Date.now())).toISOString();
   }
   const out = await db.tx(async (q) => {
     const { rows: [t] } = await q.query('select * from trips where id = $1 for update', [id]);
@@ -551,11 +556,16 @@ r.post('/trips/:id/events', requireAny('trip.own'), wrap(async (req, res) => {
         [t.driver_id, id, t.planned_departure]);
       if (before.length) throw new Bad(`${L.FINISH_FIRST_MSG}: trip ${before[0].trip_no} comes before this one.`, 409);
     }
+    if (at && queued) {
+      // A late-sent tap can never land before the trip's last recorded step
+      const { rows: [last] } = await q.query('select max(occurred_at) as m from trip_events where trip_id = $1', [id]);
+      if (last && last.m && new Date(at) < new Date(last.m)) at = null;
+    }
     const { rows: [e] } = await q.query(
       `insert into trip_events(trip_id, type, occurred_at, recorded_by, method) values ($1,$2,coalesce($4::timestamptz, now()),$3,'button') returning id, occurred_at`,
       [id, type, req.user.id, at]);
     const status = await recomputeStatus(q, id);
-    await audit(q, req, 'trip.event', 'trip', id, { type, event_id: e.id, tapped_at: at });
+    await audit(q, req, 'trip.event', 'trip', id, { type, event_id: e.id, tapped_at: at, queued: queued || undefined });
     return { status, occurred_at: e.occurred_at };
   });
   res.json(out);
@@ -693,7 +703,7 @@ r.get('/corrections', requireAny('correction.own', 'correction.view', 'correctio
     const p = req.perms;
     const seeAll = p.has('correction.view') || p.has('correction.first') || p.has('correction.final');
     const { rows } = await db.query(
-      `select c.*, t.trip_no, t.driver_id, d.name as driver_name, rq.name as requested_by_name,
+      `select c.*, t.trip_no, t.driver_id, t.planned_departure, d.name as driver_name, rq.name as requested_by_name,
               f.name as first_by_name, fn.name as final_by_name,
               (select occurred_at from trip_events e where e.trip_id = c.trip_id and e.type = c.event_type
                  and e.id < coalesce(c.result_event_id, 2147483647) order by e.id desc limit 1) as original_time
@@ -739,7 +749,7 @@ async function assertOrder(q, tripId, type, time) {
   const times = {};
   L.DRIVER_EVENTS.forEach((k) => { times[k] = eff[k] ? eff[k].occurred_at : null; });
   times[type] = time;
-  if (!L.orderOk(times)) throw new Bad('Times are out of order. They must go Accept -> Pickup Done -> Finish.', 409);
+  if (!L.orderOk(times)) throw new Bad('Times are out of order. They must go Accept, then Pickup done, then Finish.', 409);
 }
 
 async function decide(req, res, stage) {

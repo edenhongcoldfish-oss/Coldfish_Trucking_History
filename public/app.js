@@ -5,23 +5,33 @@
   const L = window.Logic;
   let me = null;
   let csrf = '';
+  const NO_SIGNAL_MSG = 'No internet connection. Check your signal and try again.';
 
   // ---------- API ----------
   async function api(method, path, body) {
     if (window.MockAPI) return window.MockAPI.call(method, path, body); // preview only
-    const res = await fetch('/api' + path, {
-      method,
-      credentials: 'same-origin',
-      headers: Object.assign({ 'Content-Type': 'application/json' }, method !== 'GET' ? { 'X-CSRF-Token': csrf } : {}),
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    let res;
+    try {
+      res = await fetch('/api' + path, {
+        method,
+        credentials: 'same-origin',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, method !== 'GET' ? { 'X-CSRF-Token': csrf } : {}),
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) {
+      // fetch only throws when there is no connection; say it in plain words instead of "Failed to fetch"
+      throw Object.assign(new Error(NO_SIGNAL_MSG), { offline: true });
+    }
     const data = await res.json().catch(() => ({}));
-    if (res.status === 401 && path !== '/login') { me = null; render(); throw new Error(data.error || 'Please sign in.'); }
+    if (res.status === 401 && path !== '/login') { me = null; closeAllModals(); render(); throw new Error(data.error || 'Please sign in.'); }
     if (!res.ok) throw Object.assign(new Error(data.error || 'Request failed.'), { status: res.status, data });
     return data;
   }
 
   // ---------- DOM helpers ----------
+  // replaceChildren(null) shows the word "null" on screen. Skip empty parts everywhere, like h() does.
+  const nativeReplace = Element.prototype.replaceChildren;
+  Element.prototype.replaceChildren = function (...kids) { return nativeReplace.apply(this, kids.flat(Infinity).filter((k) => k != null && k !== false)); };
   function h(tag, attrs, ...kids) {
     const el = document.createElement(tag);
     if (attrs) for (const [k, v] of Object.entries(attrs)) {
@@ -95,6 +105,17 @@
     document.body.append(t);
     setTimeout(() => t.remove(), err ? 4500 : 2500);
   }
+  // Show a problem right under the field (red), instead of a pop-up that covers the form
+  function fieldError(field, msg) {
+    const wrap = field.closest('label') || field.parentNode;
+    wrap.querySelectorAll('.field-err').forEach((x) => x.remove());
+    field.classList.add('bad');
+    wrap.append(h('span', { class: 'field-err', role: 'alert' }, icon('alert', 'sm'), ' ', msg));
+    const clear = () => { field.classList.remove('bad'); wrap.querySelectorAll('.field-err').forEach((x) => x.remove()); field.removeEventListener('input', clear); };
+    field.addEventListener('input', clear);
+    field.focus();
+    return null;
+  }
   let busy = false;
   async function act(fn, okMsg) {
     if (busy) return; // ignore double taps while a request is running
@@ -103,17 +124,67 @@
     catch (e) { toast(e.message, true); route(); } // refresh so the screen matches the server
     finally { busy = false; }
   }
+  // Tap guard: a double tap must not press the button that appears under the finger (dialog OK, or the
+  // bottom menu behind a closing dialog). Taps are ignored for a moment after a dialog opens or closes.
+  const TAP_GUARD_MS = 450;
+  let tapBlockUntil = 0;
+  const guardTaps = () => { tapBlockUntil = Date.now() + TAP_GUARD_MS; };
+  document.addEventListener('click', (e) => {
+    if (Date.now() < tapBlockUntil) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+
+  // Dialogs: the phone/browser Back button closes the top dialog instead of changing the page underneath
+  const modalStack = [];
+  let skipPop = 0;
+  window.addEventListener('popstate', () => {
+    if (skipPop > 0) { skipPop -= 1; return; }
+    const top = modalStack[modalStack.length - 1];
+    if (top) top(true);
+  });
+  // Remove the history entries of closed dialogs, but only if nothing navigated meanwhile
+  // (a link inside a dialog adds a new entry without tlModal; then the old entries are simply left behind)
+  let syncQueued = false;
+  function syncModalHistory() {
+    if (syncQueued) return; syncQueued = true;
+    setTimeout(() => {
+      syncQueued = false;
+      const cur = history.state && history.state.tlModal;
+      if (cur && cur > modalStack.length) { skipPop += 1; history.go(modalStack.length - cur); }
+    }, 0);
+  }
+  function closeAllModals() {
+    while (modalStack.length) modalStack[modalStack.length - 1](true);
+  }
   function modal(title, body, onClose) {
-    const bg = h('div', { class: 'modal-bg', onclick: (e) => { if (e.target === bg) close(); } });
-    const close = () => { bg.remove(); onClose && onClose(); };
+    const bg = h('div', { class: 'modal-bg', onclick: (e) => { if (e.target === bg) tryClose(); } });
+    let closed = false;
+    // fromBack: closed by the Back button (history entry already gone)
+    const close = (fromBack) => {
+      if (closed) return; closed = true;
+      bg.remove(); guardTaps();
+      const i = modalStack.indexOf(close); if (i >= 0) modalStack.splice(i, 1);
+      if (fromBack !== true) syncModalHistory();
+      onClose && onClose();
+    };
+    // Tapping the grey area must not throw away what was typed
+    const tryClose = async () => {
+      const typed = [...bg.querySelectorAll('textarea, input:not([type=checkbox]):not([type=radio]):not([type=hidden])')]
+        .some((f) => f.dataset.dirty === '1');
+      if (typed && !(await ask('Discard what you typed?', { ok: 'Discard', danger: true, text: 'Your changes in this form are not saved yet.' }))) return;
+      close();
+    };
+    bg.addEventListener('input', (e) => { if (e.target && e.target.dataset) e.target.dataset.dirty = '1'; });
     bg.append(h('div', { class: 'modal', role: 'dialog', 'aria-label': title },
-      h('div', { class: 'modal-head' }, h('h1', null, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close }, icon('x'))), body));
+      h('div', { class: 'modal-head' }, h('h1', null, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: tryClose }, icon('x'))), body));
     document.body.append(bg);
+    modalStack.push(close);
+    try { history.pushState({ tlModal: modalStack.length }, ''); } catch (e) { /* sandboxed preview */ }
+    guardTaps();
     return close;
   }
 
   // In-page dialog instead of browser confirm/prompt (works on phones and in sandboxed frames)
-  function ask(title, { input = false, optional = false, ok = 'OK', type = 'text', text = '', danger = false } = {}) {
+  function ask(title, { input = false, optional = false, ok = 'OK', no = 'Cancel', type = 'text', text = '', danger = false } = {}) {
     return new Promise((resolve) => {
       let done = false;
       const field = input ? h('input', { type, maxlength: 500 }) : null;
@@ -122,10 +193,10 @@
         text ? h('p', { class: 'sub mt0' }, text) : null,
         field ? h('div', { class: 'my10' }, field) : null,
         h('div', { class: 'actions' },
-          h('button', { class: 'btn', onclick: () => finish(input ? null : false) }, 'Cancel'),
+          h('button', { class: 'btn', onclick: () => finish(input ? null : false) }, no),
           h('button', { class: danger ? 'btn danger' : 'btn primary', onclick: () => {
             if (!field) return finish(true);
-            if (!field.value.trim() && !optional) { field.focus(); return; }
+            if (!field.value.trim() && !optional) return fieldError(field, 'Please write something here first.');
             finish(field.value.trim());
           } }, ok))), () => finish(input ? null : false));
       if (field) setTimeout(() => field.focus(), 50);
@@ -139,9 +210,15 @@
   const money = (v) => v == null ? 'Rate TBD' : '$' + Number(v).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const toLocalInput = (v) => { const d = new Date(v); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
   const can = (p) => me && me.perms.includes(p);
+  // "2 h 15 min", "40 min"
+  const untilText = (d) => { const m = Math.max(1, Math.round((new Date(d) - Date.now()) / 60000)); return m >= 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${m} min`; };
   // Google Maps search link (no API, free). Only the address text is stored in the app.
   const mapsUrl = (q) => 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(q || '');
-  const place = (text) => text ? h('a', { href: mapsUrl(text), target: '_blank', rel: 'noopener noreferrer', class: 'maplink', title: 'Open in Google Maps' }, text) : '–';
+  const isYard = (text) => /^company yard$/i.test(String(text || '').trim()); // our own yard: a map search is useless
+  const place = (text) => !text ? '–' : isYard(text) ? text : h('a', { href: mapsUrl(text), target: '_blank', rel: 'noopener noreferrer', class: 'maplink', title: 'Open in Google Maps' }, text);
+  // Driver cards: address as plain text plus a separate, big Map button (no accidental taps on underlined text)
+  const placeWithMap = (text) => [h('span', null, text || '–'), text && !isYard(text)
+    ? h('a', { class: 'btn small map-btn', href: mapsUrl(text), target: '_blank', rel: 'noopener noreferrer', 'aria-label': `Open ${text} in Google Maps` }, icon('pin', 'sm'), 'Map') : null];
   const routeOf = (t) => [place(t.pickup_location), ' → ', place(t.destination)];
   // Dispatch helper: button opens Google Maps with what is typed; user confirms there and copies the address back.
   function mapButton(input) {
@@ -179,9 +256,9 @@
   }
   function routeBlock(t) {
     return h('div', { class: 'route' },
-      h('span', { class: 'dot' }), h('div', null, h('div', { class: 'lbl' }, 'Pickup'), h('div', { class: 'addr' }, place(t.pickup_location))),
+      h('span', { class: 'dot' }), h('div', null, h('div', { class: 'lbl' }, 'Pickup'), h('div', { class: 'addr addr-row' }, placeWithMap(t.pickup_location))),
       h('span', { class: 'line' }), h('span'),
-      h('span', { class: 'dot end' }), h('div', null, h('div', { class: 'lbl' }, 'Destination'), h('div', { class: 'addr' }, place(t.destination))));
+      h('span', { class: 'dot end' }), h('div', null, h('div', { class: 'lbl' }, 'Destination'), h('div', { class: 'addr addr-row' }, placeWithMap(t.destination))));
   }
   function timeline(t) {
     return h('ul', { class: 'timeline' }, L.DRIVER_EVENTS.concat('receipt').map((k) =>
@@ -244,13 +321,22 @@
     const running = current && current.status !== 'dispatched' ? current : null;
     const upcoming = trips.filter((t) => t !== current).sort((a, b) => (new Date(a.planned_departure) - new Date(b.planned_departure)) || (a.id - b.id));
     main.append(pageHead('My Trips', running ? null : 'Press Accept when your trip starts and Finish when you are done. The server records the time.'));
+    const waiting = loadQ();
+    if (waiting.length) main.append(h('div', { class: 'notice warn' }, icon('alert'),
+      h('span', { class: 'grow' }, h('b', null, 'Saved on this phone, not sent yet: '),
+        waiting.map((x) => `${L.EVENT_LABELS[x.type]} at ${fmtClock(x.at)} (#${x.trip_no})`).join(', '),
+        '. It is sent automatically when you have signal. Your tap time is kept.'),
+      h('button', { class: 'btn small', onclick: () => sendQueued() }, 'Send now')));
     const press = async (t, type) => {
       const label = L.BUTTON_LABELS[type];
       const text = type === 'depart' ? `Trip #${t.trip_no}: your paid time starts now. You can undo for ${UNDO_SEC} seconds.`
         : type === 'return' ? `Trip #${t.trip_no} ends now (${fmtMin(t.elapsed_min)} so far) and moves to Trip History. You can undo for ${UNDO_SEC} seconds.`
         : 'Records that the load was picked up.';
       if (!(await ask(`${label}?`, { ok: label, text }))) return;
-      if (type === 'pickup_done') return act(() => api('POST', `/trips/${t.id}/events`, { type }), `${L.EVENT_LABELS[type]} at ${fmtClock(new Date())}`);
+      if (type === 'pickup_done') {
+        queueTap({ trip_id: t.id, trip_no: t.trip_no, type, at: new Date().toISOString() });
+        await sendQueued(false, true); return route();
+      }
       main.querySelectorAll('button').forEach((b) => { b.disabled = true; });
       startUndo(t, type);
     };
@@ -262,9 +348,10 @@
         h('div', { class: 'spread' }, h('span', { class: 'eyebrow' }, 'Current trip'), h('span', { class: 'row gap4' }, teamChip(t), statusChip(t.status), flagChips(t))),
         h('div', { class: 'elapsed' }, h('b', null, fmtMin(t.elapsed_min)), h('span', { class: 'muted' }, `since you accepted at ${fmtClock(t.times.depart)}`)),
         metaRow(t), routeBlock(t), stepper(t),
+        // Optional Pickup comes first (the order things happen), Finish below it, with space between
+        t.status === 'in_progress' ? h('button', { class: 'btn block pickup-btn', onclick: () => press(t, 'pickup_done') }, icon('box', 'sm'), 'Loaded? Tap Pickup done') : null,
         h('button', { class: 'btn primary big go-finish', onclick: () => press(t, 'return') }, icon('flag', 'lg'), 'Finish trip'),
         h('div', { class: 'row mt12' },
-          t.status === 'in_progress' ? h('button', { class: 'btn grow', onclick: () => press(t, 'pickup_done') }, icon('box', 'sm'), 'Pickup done') : null,
           h('button', { class: 'btn ghost', onclick: () => correctionForm(t) }, icon('edit', 'sm'), 'Fix a time'))));
     } else if (current) {
       const t = current;
@@ -278,12 +365,25 @@
         h('div', { class: 'trip-no' }, fmtDate(t.planned_departure), ' · ', fmtClock(t.planned_departure)),
         metaRow(t), routeBlock(t),
         early && !approvedEarly ? [
-          h('button', { class: 'btn block', disabled: true }, icon('clock', 'sm'), `Accept opens ${sameDay ? 'at ' + fmtClock(opens) : fmtTime(opens)}`),
+          h('div', { class: 'opens-at', role: 'status' }, icon('clock'),
+            h('div', null, h('div', null, 'You can press Accept at'), h('b', null, sameDay ? fmtClock(opens) : fmtTime(opens)),
+              h('div', { class: 'small muted' }, `in ${untilText(opens)}`))),
           earlyStartBox(t, es)]
           : [approvedEarly ? h('p', { class: 'small early-note ok' }, icon('check', 'sm'), `Early start approved${es.decided_by_name ? ' by ' + es.decided_by_name : ''}. You can accept now.`) : null,
             h('button', { class: 'btn primary big', onclick: () => press(t, 'depart') }, icon('play', 'lg'), 'Accept trip')]));
     } else {
       main.append(emptyBox('No trips assigned to you right now.', 'route'));
+    }
+    if (!running) {
+      // The trip just finished leaves My Trips. For a day it stays here as a small card, so a wrong time is easy to fix.
+      const since = new Date(Date.now() - 3 * 24 * 3600000).toISOString(); // by planned start; long trips start earlier
+      const done = await api('GET', `/trips?scope=history&driver_id=${me.user.id}&from=${encodeURIComponent(since)}`).catch(() => []);
+      const last = done.filter((x) => x.times.return && Date.now() - new Date(x.times.return) < 24 * 3600000 && !['approved', 'paid', 'cancelled'].includes(x.status))
+        .sort((a, b) => new Date(b.times.return) - new Date(a.times.return))[0];
+      if (last) main.append(h('div', { class: 'card done-card' },
+        h('div', { class: 'spread' }, h('b', null, icon('check', 'sm'), ` Trip #${last.trip_no} done`), statusChip(last.status)),
+        h('div', { class: 'small muted' }, `${fmtClock(last.times.depart)} → ${fmtClock(last.times.return)} · ${fmtMin(last.pay.recorded)}`),
+        h('button', { class: 'btn block mt12', onclick: () => correctionForm(last) }, icon('edit', 'sm'), 'Wrong time? Fix it')));
     }
     main.append(h('h2', null, 'Upcoming', h('span', { class: 'count' }, upcoming.length)));
     if (!upcoming.length) main.append(h('p', { class: 'sub' }, 'Nothing else assigned yet.'));
@@ -308,8 +408,8 @@
     let state;
     if (es && es.status === 'pending') state = h('button', { class: 'btn block', disabled: true }, icon('clock', 'sm'), 'Early start requested · waiting for manager');
     else if (es && es.status === 'declined') state = [h('p', { class: 'small early-note bad' }, icon('x', 'sm'), `Early start declined${es.decline_reason ? ': ' + es.decline_reason : '.'}`),
-      h('button', { class: 'btn block', onclick: request }, icon('play', 'sm'), 'Ask again (Early start)')];
-    else state = h('button', { class: 'btn block', onclick: request }, icon('play', 'sm'), 'Early start');
+      h('button', { class: 'btn block', onclick: request }, icon('play', 'sm'), 'Ask manager again')];
+    else state = h('button', { class: 'btn block', onclick: request }, icon('play', 'sm'), 'Ask manager to start early');
     return h('div', { class: 'early-box' },
       h('p', { class: 'small muted' }, `You can accept ${min} minutes before the start time. To leave early, ask your manager.`), state);
   }
@@ -338,20 +438,59 @@
   async function flushPending(leaving) {
     const p = pending; if (!p) return;
     pending = null; clearInterval(p.tick); p.bar.remove();
-    const body = { type: p.type, at: p.at };
-    if (leaving && !window.MockAPI) {
-      fetch(`/api/trips/${p.t.id}/events`, { method: 'POST', keepalive: true, credentials: 'same-origin', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) }).catch(() => {});
-      return;
-    }
-    try { await api('POST', `/trips/${p.t.id}/events`, body); toast(`${L.EVENT_LABELS[p.type]} at ${fmtClock(p.at)}`); }
-    catch (e) { toast(e.message, true); }
+    // The tap is first kept on the phone, so no signal or a closed app never loses it
+    queueTap({ trip_id: p.t.id, trip_no: p.t.trip_no, type: p.type, at: p.at });
+    if (leaving) { sendQueued(true); return; }
+    await sendQueued(false, true);
     route();
   }
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushPending(true); });
   window.addEventListener('pagehide', () => flushPending(true));
 
+  // ---------- taps saved on the phone (no signal) ----------
+  // Accept / Pickup / Finish go into a small list in localStorage and are removed once the server answers.
+  // While there is no signal they stay there with the real tap time and are sent again when the phone is back online.
+  const QKEY = 'triplog.queue';
+  const loadQ = () => { try { return JSON.parse(localStorage.getItem(QKEY) || '[]'); } catch (e) { return []; } };
+  const saveQ = (q) => { try { if (q.length) localStorage.setItem(QKEY, JSON.stringify(q)); else localStorage.removeItem(QKEY); } catch (e) { /* private mode */ } };
+  function queueTap(x) { const q = loadQ(); q.push(Object.assign({ tries: 0 }, x)); saveQ(q); }
+  const queuedFor = (tripId) => loadQ().filter((x) => x.trip_id === tripId);
+  let sending = false;
+  // fromTap: the driver just tapped (show the result); leaving: the page is closing (fire and forget)
+  async function sendQueued(leaving, fromTap) {
+    if (sending || window.MockAPI) return;
+    let q = loadQ(); if (!q.length) return;
+    sending = true;
+    try {
+      for (const x of q) {
+        const body = { type: x.type, at: x.at };
+        if (x.tries > 0) body.queued = true;
+        let res;
+        try {
+          res = await fetch(`/api/trips/${x.trip_id}/events`, { method: 'POST', keepalive: !!leaving, credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: JSON.stringify(body) });
+        } catch (e) {
+          if (leaving) return; // the page is closing; it is sent next time the app opens
+          q = loadQ(); q.forEach((y) => { if (y.at === x.at && y.type === x.type) y.tries += 1; }); saveQ(q);
+          toast(`No signal. ${L.EVENT_LABELS[x.type]} at ${fmtClock(x.at)} is saved on this phone and will be sent automatically.`, true);
+          return;
+        }
+        if (leaving) continue;
+        if (res.status === 401) return; // signed out: keep it for after sign-in
+        const data = await res.json().catch(() => ({}));
+        saveQ(loadQ().filter((y) => !(y.at === x.at && y.type === x.type && y.trip_id === x.trip_id)));
+        if (res.ok) toast(`${L.EVENT_LABELS[x.type]} at ${fmtClock(data.occurred_at || x.at)}${x.tries ? ' (sent after no signal)' : ''}`);
+        // 409 on an older saved tap = it already reached the server before (e.g. sent while the app was closing)
+        else if (res.status !== 409 || (fromTap && x === q[q.length - 1])) toast(data.error || 'Could not save. Please try again.', true);
+      }
+    } finally { sending = false; }
+    if (!leaving && !fromTap) route();
+  }
+  window.addEventListener('online', () => { if (me) sendQueued(); });
+  setInterval(() => { if (me && loadQ().length && navigator.onLine !== false) sendQueued(); }, 30000);
+
   function correctionForm(t) {
-    const type = h('select', null, L.DRIVER_EVENTS.map((k) => h('option', { value: k }, `${k === 'depart' ? 'Accept' : k === 'return' ? 'Finish' : 'Pickup Done'} (now ${fmtTime(t.times[k])})`)));
+    const type = h('select', null, L.DRIVER_EVENTS.map((k) => h('option', { value: k }, `${k === 'depart' ? 'Accept' : k === 'return' ? 'Finish' : 'Pickup done'} (now ${fmtTime(t.times[k])})`)));
     const time = h('input', { type: 'datetime-local', required: true });
     const setDefault = () => { const v = t.times[type.value] || new Date().toISOString(); time.value = toLocalInput(v); };
     type.addEventListener('change', setDefault);
@@ -366,7 +505,10 @@
         h('label', { class: 'f' }, 'Reason', reason),
         h('button', {
           class: 'btn primary', onclick: async () => {
-            const ok = await act(() => api('POST', '/corrections', { trip_id: t.id, event_type: type.value, requested_time: new Date(time.value).toISOString(), reason: reason.value }), 'Correction request sent');
+            const when = time.value ? new Date(time.value) : null;
+            if (!when || !Number.isFinite(when.getTime())) return fieldError(time, 'Pick the correct date and time.');
+            if (!reason.value.trim()) return fieldError(reason, 'Write why the time is wrong, e.g. "Pressed Finish late".');
+            const ok = await act(() => api('POST', '/corrections', { trip_id: t.id, event_type: type.value, requested_time: when.toISOString(), reason: reason.value }), 'Correction request sent');
             if (ok) close();
           },
         }, 'Send request'))));
@@ -591,7 +733,7 @@
       can('dispatch.edit') ? ['', (t) => t.status === 'dispatched' ? h('button', {
         class: 'btn small danger', onclick: async (e) => {
           e.stopPropagation();
-          const reason = await ask('Reason for cancelling', { input: true, ok: 'Cancel trip' });
+          const reason = await ask('Delete this trip?', { input: true, ok: 'Delete trip', no: 'Keep trip', danger: true, text: 'The driver will no longer see it. Why is it cancelled?' });
           if (reason) act(() => api('POST', `/trips/${t.id}/cancel`, { reason }), 'Trip cancelled');
         },
       }, 'Cancel') : null] : null,
@@ -664,7 +806,7 @@
         other.classList.toggle('hidden', name !== 'Other'); if (name === 'Other') other.focus();
       } }, name)));
       const lot = h('input', { placeholder: 'Lot number', maxlength: 60, 'aria-label': 'Lot number' });
-      const lb = h('input', { type: 'number', inputmode: 'decimal', min: 0, max: 220000, step: 1, placeholder: '0', 'aria-label': 'Weight in lb' });
+      const lb = h('input', { type: 'number', inputmode: 'decimal', min: 0, max: 220000, step: 1, placeholder: 'e.g. 1200', 'aria-label': 'Weight in lb' });
       let unit = '', byHand = false;
       const count = h('input', { type: 'number', inputmode: 'numeric', min: 1, step: 1, placeholder: 'Count', disabled: true, 'aria-label': 'Count' });
       const countUnit = h('span');
@@ -690,7 +832,12 @@
       lb.addEventListener('input', update);
       count.addEventListener('input', () => { byHand = count.value !== ''; update(); });
       const title = h('b', { class: 'lot-title' });
-      const removeBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: () => { if (lines.children.length > 1) { row.remove(); renumber(); } } }, icon('x', 'sm'), 'Remove lot');
+      const removeBtn = h('button', { class: 'btn ghost small', type: 'button', onclick: async () => {
+        if (lines.children.length <= 1) return;
+        const typed = [...row.querySelectorAll('input, select')].some((f) => f.value && f.value !== '0' && f.type !== 'hidden' && !f.disabled && f.tagName === 'INPUT');
+        if (typed && !(await ask('Remove this lot?', { ok: 'Remove', danger: true, text: 'What you typed for this lot will be deleted.' }))) return;
+        row.remove(); renumber();
+      } }, icon('x', 'sm'), 'Remove lot');
       const row = h('div', { class: 'fish-line' },
         h('div', { class: 'lot-head' }, title, removeBtn),
         picks, other,
@@ -751,7 +898,10 @@
           if (empty.length && empty.length < rows.length) { empty.forEach((r) => r.remove()); renumber(); } // drop untouched extra cards
           const items = [...lines.children].map((r) => r.read());
           const bad = checkLots(items);
-          if (bad) { toast(bad[0], true); (bad[1].querySelector ? bad[1].querySelector('button') || bad[1] : bad[1]).focus(); return; }
+          if (bad) {
+            if (bad[1].tagName === 'INPUT') { bad[1].scrollIntoView({ block: 'center' }); fieldError(bad[1], bad[0]); return; }
+            toast(bad[0], true); (bad[1].querySelector ? bad[1].querySelector('button') || bad[1] : bad[1]).focus(); return;
+          }
           const ok = await act(() => api('POST', `/trips/${t.id}/receipt`, { result, note: note.value, items, received_at: at.value ? new Date(at.value).toISOString() : '' }), 'Receipt saved');
           if (ok) close();
         } }, icon('check', 'lg'), 'Confirm receipt'))));
@@ -841,7 +991,10 @@
         h('div', { class: 'steps', 'aria-hidden': 'true' }, [1, 2, 3].map((i) => h('span', { class: i <= step && c.status !== 'rejected' ? 'on' : '' }))),
         h('dl', { class: 'kv' },
           h('dt', null, 'Original'), h('dd', { class: 'mono' }, fmtTime(c.original_time)),
-          h('dt', null, 'Requested'), h('dd', { class: 'mono' }, h('b', null, fmtTime(c.requested_time))),
+          h('dt', null, 'Requested'), h('dd', { class: 'mono' }, h('b', null, fmtTime(c.requested_time)),
+            // Far before the planned start is often a typo (wrong day or AM/PM) or padded time: make approvers look twice
+            c.planned_departure && new Date(c.requested_time) < new Date(c.planned_departure) - 6 * 3600000
+              ? [' ', h('span', { class: 'chip warn' }, `${Math.round((new Date(c.planned_departure) - new Date(c.requested_time)) / 3600000)} h before planned start: check it`)] : null),
           h('dt', null, 'Reason'), h('dd', null, c.reason),
           c.first_by_name ? [h('dt', null, 'Scheduler'), h('dd', null, `${c.first_by_name} · ${fmtTime(c.first_at)}`)] : null,
           c.final_by_name ? [h('dt', null, 'Payroll'), h('dd', null, `${c.final_by_name} · ${fmtTime(c.final_at)}`)] : null,
@@ -861,20 +1014,20 @@
   function periodFilter(onChange, withDriver) {
     const today = new Date();
     const from = h('input', { type: 'date', value: new Date(today - 30 * 864e5).toISOString().slice(0, 10) });
-    const to = h('input', { type: 'date', value: new Date(+today + 864e5).toISOString().slice(0, 10) });
+    const to = h('input', { type: 'date', value: new Date(+today).toISOString().slice(0, 10) });
     const drv = h('select', null, h('option', { value: '' }, 'All'));
     if (withDriver) api('GET', '/drivers').then((ds) => ds.forEach((d) => drv.append(h('option', { value: d.id }, d.name)))).catch(() => {});
     const q = () => {
       const p = new URLSearchParams();
       if (from.value) p.set('from', new Date(from.value + 'T00:00').toISOString());
-      if (to.value) p.set('to', new Date(to.value + 'T00:00').toISOString());
+      if (to.value) p.set('to', new Date(+new Date(to.value + 'T00:00') + 864e5).toISOString()); // the To day itself is included
       if (drv.value) p.set('driver_id', drv.value);
       return p.toString();
     };
     // Filters apply as soon as they change (no Search button)
     [from, to, drv].forEach((x) => x.addEventListener('change', () => onChange(q())));
     const el = h('div', { class: 'card' }, h('div', { class: 'form' },
-      h('label', { class: 'f' }, 'From', from), h('label', { class: 'f' }, 'To (exclusive)', to),
+      h('label', { class: 'f' }, 'From', from), h('label', { class: 'f' }, 'To', to),
       withDriver ? h('label', { class: 'f' }, 'Driver', drv) : null));
     return { el, q };
   }
@@ -898,6 +1051,16 @@
     const draw = () => {
       const k = search.value.trim().toLowerCase();
       const list = !k ? trips : trips.filter((t) => lotsOf(t).some((x) => `${x.lot || ''} ${x.species || ''}`.toLowerCase().includes(k)));
+      // Drivers are on a phone: one card per trip with the status first, instead of a wide table
+      if (!all) {
+        out.replaceChildren(list.length ? h('div', { class: 'hist-cards' }, list.map((t) => h('button', { type: 'button', class: 'card hist-card', onclick: () => showTrip(t.id) },
+          h('div', { class: 'spread' }, h('b', null, fmtDate(t.planned_departure)), h('span', { class: 'row gap4' }, statusChip(t.status), flagChips(t))),
+          h('div', { class: 'hist-route' }, `${t.pickup_location} → ${t.destination}`),
+          h('div', { class: 'small muted' }, `${fmtClock(t.times.depart) || '–'} → ${fmtClock(t.times.return) || '–'}`, t.pay.recorded != null ? ` · ${fmtMin(t.pay.recorded)}` : '', ` · #${t.trip_no}`),
+          h('span', { class: 'hist-more small' }, ['approved', 'paid', 'cancelled'].includes(t.status) || !t.times.depart ? 'Details ›' : 'Details / Fix a time ›'))))
+          : emptyBox('No trips in these dates.', 'clock'));
+        return;
+      }
       out.replaceChildren(tripTable(list, [
         ['Date', (t) => fmtDate(t.planned_departure)], ['Trip', (t) => t.trip_no], all ? ['Driver', (t) => h('span', null, L.teamNames(t), ' ', teamChip(t))] : null,
         ['Route', (t) => routeOf(t)], all ? ['Lot no.', lotCell] : null, ['Accepted', (t) => fmtTime(t.times.depart)], ['Finished', (t) => fmtTime(t.times.return)],
@@ -945,6 +1108,7 @@
 
   const PAY_STATE = { driver: '', tab: 'todo' };
   // Pay: only the status of each trip and the buttons needed. Driver pay options live on the Drivers pay setting page.
+  const SHORT_TRIP_MIN = 30; // a trip shorter than this is flagged on Pay and not pre-ticked
   async function pagePay(main) {
     const payroll = can('pay.approve');
     const all = payroll || can('pay.view');
@@ -996,17 +1160,24 @@
       const items = data.trips.map((t) => ({ kind: 'trip', t, date: t.planned_departure, amount: t.pay.amount, approved: t.pay.approved, paid: t.status === 'paid' || !!t.pay.paid_at }))
         .concat((data.holidays || []).map((x) => ({ kind: 'holiday', x, date: x.date + 'T12:00:00', amount: x.amount, approved: x.approved, paid: !!x.paid_at })));
       items.sort((a, b) => new Date(b.date) - new Date(a.date));
+      // Drivers approve nothing, so their tabs say where the money is, not what the office must do
       const tabs = {
-        todo: ['To approve', items.filter((i) => !i.approved)],
-        unpaid: ['Approved · unpaid', items.filter((i) => i.approved && !i.paid)],
+        todo: [all ? 'To approve' : 'Waiting for office', items.filter((i) => !i.approved)],
+        unpaid: [all ? 'Approved · unpaid' : 'Approved', items.filter((i) => i.approved && !i.paid)],
         paid: ['Paid', items.filter((i) => i.paid)],
       };
+      const summary = all ? null : h('div', { class: 'card pay-summary' },
+        h('div', null, h('span', { class: 'muted small' }, 'Paid to you'), h('b', { class: 'big-num ok' }, money(sum(tabs.paid[1], (i) => i.amount)))),
+        h('div', null, h('span', { class: 'muted small' }, 'Approved, not paid yet'), h('b', { class: 'big-num' }, money(sum(tabs.unpaid[1], (i) => i.amount)))),
+        h('div', null, h('span', { class: 'muted small' }, 'Waiting for office'), h('b', { class: 'big-num' }, money(sum(tabs.todo[1], (i) => i.amount)))));
       const seg = h('div', { class: 'seg tabs3', role: 'tablist' }, Object.entries(tabs).map(([k, [label, list]]) => h('button', {
         type: 'button', role: 'tab', class: PAY_STATE.tab === k ? 'on' : '', 'aria-selected': PAY_STATE.tab === k ? 'true' : 'false',
         onclick: () => { PAY_STATE.tab = k; render(); } }, `${label} (${list.length})`)));
       const list = tabs[PAY_STATE.tab][1];
       const chosen = new Set();
-      if (payroll && PAY_STATE.tab === 'todo') list.forEach((i) => { if (i.kind === 'trip' ? ready(i.t) && !i.t.pay.checks.some((c) => c.tone === 'bad') : i.x.eligible) chosen.add(i); });
+      // Pre-tick only clean lines: nothing with a warning, and no very short trip (likely a mistaken Accept/Finish)
+      const clean = (t) => ready(t) && !t.pay.checks.some((c) => c.tone === 'bad' || c.tone === 'warn') && (t.pay.recorded || 0) >= SHORT_TRIP_MIN;
+      if (payroll && PAY_STATE.tab === 'todo') list.forEach((i) => { if (i.kind === 'trip' ? clean(i.t) : i.x.eligible) chosen.add(i); });
       const approveBtn = h('button', { class: 'btn primary' });
       const total = h('b', { class: 'mono' });
       const update = () => {
@@ -1041,10 +1212,11 @@
         }
         const t = i.t;
         const chips = (t.pay.checks || []).map((c) => h('span', { class: 'chip ' + c.tone }, c.text));
+        if (payroll && !t.pay.approved && t.pay.recorded != null && t.pay.recorded < SHORT_TRIP_MIN) chips.unshift(h('span', { class: 'chip warn' }, `Very short trip (${fmtMin(t.pay.recorded)}): check it`));
         const why = t.pending_corrections ? h('span', { class: 'chip warn' }, 'Correction open') : !t.pay.approved && !ready(t) ? statusChip(t.status) : null;
         return h('div', { class: 'payrow' }, box,
           h('button', { class: 'payinfo', type: 'button', onclick: () => (payroll && ready(t) ? approveForm(t) : showTrip(t.id)) },
-            h('span', { class: 'pd' }, h('b', null, fmtDate(t.planned_departure)), h('span', { class: 'small muted' }, ` · ${t.driver_name} · #${t.trip_no}`), t.team ? [' ', teamChip(t), h('span', { class: 'small muted' }, ` ${withText(t)}`)] : null),
+            h('span', { class: 'pd' }, h('b', null, fmtDate(t.planned_departure)), h('span', { class: 'small muted' }, all ? ` · ${t.driver_name} · #${t.trip_no}` : ` · #${t.trip_no}`), t.team ? [' ', teamChip(t), h('span', { class: 'small muted' }, ` ${withText(t)}`)] : null),
             h('span', { class: 'small muted mono' }, `${fmtClock(t.times.depart)} → ${fmtClock(t.times.return)}`)),
           h('div', { class: 'payamt' }, h('b', { class: 'mono' }, money(t.pay.amount)),
             h('span', { class: 'small muted mono' }, t.pay.mode === 'route' ? routeText(t.pay.approved ? t.pay.route : t.route)
@@ -1052,16 +1224,20 @@
               : `${fmtMin((t.pay.recognized || 0) + (t.pay.callin || 0))}${t.pay.ot ? ` · ${fmtMin(t.pay.ot)} OT` : ''}`)),
           h('div', { class: 'paystate' }, state, why, ...chips, ...flagChips(t).filter(Boolean).filter((c) => !/correction/.test(c.textContent))));
       };
-      out.replaceChildren(
+      // replaceChildren() would print a null as the text "null", so empty parts are dropped first
+      out.replaceChildren(...[
+        summary,
         h('div', { class: 'my10' }, seg),
         list.length ? h('section', { class: 'card paycard' },
           h('div', { class: 'paylist' }, list.map(row)),
           h('div', { class: 'payfoot' },
-            h('div', { class: 'tot' }, h('span', { class: 'muted small' }, 'Total'), total),
+            // With the Approve button there is one amount only (the ticked lines), so two totals never compete
+            payroll && PAY_STATE.tab === 'todo' ? null : h('div', { class: 'tot' }, h('span', { class: 'muted small' }, 'Total'), total),
             payroll && PAY_STATE.tab === 'todo' ? approveBtn : null))
-          : emptyBox(PAY_STATE.tab === 'todo' ? 'Nothing waiting for approval in this period.' : 'Nothing here in this period.', 'dollar'),
+          : emptyBox(PAY_STATE.tab === 'todo' ? (all ? 'Nothing waiting for approval in this period.' : 'Nothing waiting in this period.') : 'Nothing here in this period.', 'dollar'),
         waitingBox(),
-        h('p', { class: 'small muted' }, icon('alert', 'sm'), ' Amounts are before tax, CPP and EI. Your payroll provider or accounting handles deductions.'));
+        h('p', { class: 'small muted' }, icon('alert', 'sm'), all ? ' Amounts are before tax, CPP and EI. Your payroll provider or accounting handles deductions.'
+          : ' Amounts are before tax and other deductions (CPP pension, EI insurance). Your pay slip shows the final amount.')].filter(Boolean));
     }
     await load();
   }
@@ -1132,7 +1308,7 @@
       (t.pay.checks || []).length ? h('div', { class: 'row gap4 wrap my10' }, t.pay.checks.map((c) => h('span', { class: 'chip ' + c.tone }, c.text))) : null,
       t.flags.length ? h('div', { class: 'notice' }, 'This trip has warning flags. Check the notes and the receiving record.') : null,
       h('div', { class: 'f my10' }, h('span', { class: 'flabel' }, 'Pay type'), seg), panels.route, panels.hourly, panels.manual, h('div', { class: 'mt12' }, manualLink),
-      h('div', { class: 'form one-col' },
+      h('div', { class: 'form one-col sticky-actions' },
         h('p', { class: 'small muted' }, 'Approving locks this trip. Its time and amount can no longer change.'),
         h('button', { class: 'btn primary', onclick: async () => { const ok = await act(() => api('POST', `/pay/${t.id}/approve`, body()), 'Pay approved'); if (ok) close(); } }, 'Approve'))));
   }
@@ -1253,13 +1429,22 @@
         : h('a', { class: 'btn', href: '/api/payout/export.csv', download: 'payout.csv' }, icon('ext', 'sm'), 'Download CSV (Excel)')));
     if (!rows.length) return main.append(emptyBox('No approved pay yet.', 'cash'));
     const markPaid = (p) => async () => {
-      const ref = await ask('Payment reference (e-transfer no., optional)', { input: true, optional: true, ok: 'Mark paid' });
+      const ref = await ask(`Mark ${p.driver_name} ${money(p.amount)} as paid?`, { input: true, optional: true, ok: 'Mark paid',
+        text: `${p.kind === 'holiday' ? 'Stat holiday pay' : `Trip #${p.trip_no}`}. Only do this after the money is sent. Payment reference (e-transfer no., optional):` });
       if (ref !== null) act(() => api('POST', p.kind === 'holiday' ? `/payout/holiday/${p.holiday_id}/paid` : `/payout/${p.trip_id}/paid`, { payment_ref: ref }), 'Marked as paid');
     };
     const ptabs = { unpaid: ['To pay', rows.filter((p) => !p.paid_at)], paid: ['Paid', rows.filter((p) => p.paid_at)] };
     main.append(statusTabs('payout', ptabs, 'unpaid'));
     const shown = ptabs[TAB_STATE.payout][1];
     if (!shown.length) return main.append(emptyBox(TAB_STATE.payout === 'unpaid' ? 'Nothing to pay right now.' : 'Nothing paid yet.', 'cash'));
+    if (TAB_STATE.payout === 'unpaid') {
+      // One amount per driver = what to send in one e-transfer (no adding up by hand)
+      const per = new Map();
+      shown.forEach((p) => { const x = per.get(p.driver_name) || { n: 0, sum: 0 }; x.n += 1; x.sum += Number(p.amount) || 0; per.set(p.driver_name, x); });
+      main.append(h('div', { class: 'card driver-totals' }, h('h2', { class: 'mt0' }, 'To send, per driver'),
+        h('div', { class: 'tot-grid' }, [...per.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([name, x]) =>
+          h('div', { class: 'tot-item' }, h('span', null, name), h('b', { class: 'mono' }, money(x.sum)), h('span', { class: 'small muted' }, `${x.n} line${x.n === 1 ? '' : 's'}`))))));
+    }
     main.append(h('div', { class: 'table-wrap' }, h('table', null,
       h('thead', null, h('tr', null, ['Trip', 'Driver', 'Paid time', 'Rate', 'Amount', est ? 'Net (est.)' : null, 'Approved', 'Paid', ''].filter((x) => x !== null)
         .map((x) => h('th', { class: ['Paid time', 'Rate', 'Amount', 'Net (est.)'].includes(x) ? 'num' : null }, x)))),
@@ -1377,7 +1562,10 @@
               if (!Object.keys(body).length) return toast('Nothing changed.');
               act(() => api('POST', `/users/${u.id}`, body), 'Saved');
             } }, 'Save'),
-            h('button', { class: 'btn small' + (u.active ? ' danger' : ''), onclick: () => act(() => api('POST', `/users/${u.id}`, { active: !u.active }), u.active ? 'Deactivated' : 'Reactivated') }, u.active ? 'Deactivate' : 'Activate'),
+            h('button', { class: 'btn small' + (u.active ? ' danger' : ''), onclick: async () => {
+              if (u.active && !(await ask(`Deactivate ${u.name}?`, { ok: 'Deactivate', danger: true, text: 'They can no longer sign in. Their trips and pay stay on record. You can activate them again later.' }))) return;
+              act(() => api('POST', `/users/${u.id}`, { active: !u.active }), u.active ? 'Deactivated' : 'Reactivated');
+            } }, u.active ? 'Deactivate' : 'Activate'),
             h('button', { class: 'btn small', onclick: async () => { const pw = await ask(`New temporary password for ${u.name}`, { input: true, type: 'password', ok: 'Reset', text: '10+ characters. Give it to them in person; they choose their own at next sign-in.' }); if (pw) act(() => api('POST', `/users/${u.id}`, { password: pw }), 'Password reset'); } }, 'Reset password'))));
       })))));
   }
@@ -1499,7 +1687,8 @@
       ['play', 'Accept', `When your trip starts, press Accept trip. It opens 15 minutes before the planned time. Your paid time starts.`],
       ['box', 'Pickup done', 'Optional. Press it after loading.'],
       ['flag', 'Finish', `When you are done, press Finish trip. Tapped by mistake? Press Undo within ${UNDO_SEC} seconds.`],
-      ['edit', 'Wrong time?', 'Open the trip and press Fix a time. Your manager checks it.'],
+      ['edit', 'Wrong time?', 'After Finish, My Trips shows "Wrong time? Fix it" for one day. Older trips: Trip History, tap the trip, Fix a time. Your manager checks it.'],
+      ['alert', 'No signal?', 'Press the button anyway. The time you tapped is saved on your phone and sent when you have signal again.'],
       ['dollar', 'Your pay', 'Pay shows your hours and amount for each trip.']]],
     scheduler: ['Scheduler', [
       ['home', 'Today', 'Start here. It lists trips not accepted yet, long trips and corrections to check.'],
@@ -1775,6 +1964,7 @@
           rest.length ? h('button', { class: 'more-btn', onclick: () => moreSheet(rest) }, icon('more'), h('span', null, 'More')) : null))));
     route();
     drawBadges(); refreshNotes(false);
+    sendQueued(); // taps saved while there was no signal
   }
   window.addEventListener('hashchange', () => me && route());
   // The browser can open (or show a saved copy of) the page before the server has finished starting, e.g. right after

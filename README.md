@@ -95,6 +95,22 @@ long trip, Finish/receiving mismatch, open correction.
 - In Receiving each lot is its own card (Lot 1, Lot 2 ...) with its fish, lot number, weight and Case/Tote count. **Add lot** adds a card, **Remove lot** removes one, and the total weight is shown. The same lot number twice in one receipt is refused.
 - Phone test: `apptest/start-phone-test.bat` (folder next to trucking-app) starts the app for the Wi-Fi network with demo data and prints the address to open on a phone.
 
+## Usability pass for first-time phone users (v0.9.0)
+
+- **No signal:** Accept / Pickup done / Finish are kept on the phone with the real tap time and sent automatically when the
+  signal is back (up to 12 h later; the audit log marks them `queued`). My Trips shows what is still waiting. "Failed to fetch" is gone.
+- **Double taps:** taps are ignored for a moment after a dialog opens or closes, so a double tap cannot press the dialog's OK
+  or the bottom menu behind it.
+- **Back button** closes the open dialog. Tapping outside a form you typed in asks "Discard what you typed?".
+- **Driver screens:** after Finish, My Trips shows "Wrong time? Fix it" for one day; "You can press Accept at 05:45 (in 2 h)";
+  "Ask manager to start early"; separate Map buttons (no link for Company Yard); Trip History as cards with the status first;
+  My Pay tabs "Waiting for office / Approved / Paid" with totals on top.
+- **Office:** Pay pre-ticks only clean lines (no warnings, not under 30 min) and shows one amount; Pay drivers shows the amount
+  per driver and "Mark Driver 3 $336.96 as paid?"; a correction more than 6 h before the planned start gets a warning chip;
+  Deactivate user, Remove lot and Delete trip ask first.
+- **Sign-in limit** counts only wrong passwords (50 per network per 15 min) and says how many minutes to wait.
+- Plain error messages under the field, larger text and buttons (48 px), darker grey text, one word per step (Picked up, On the road).
+
 ## Driver fees: flat fee per round trip (v0.8.9)
 - **Assign trips > New trip** has two tabs. **Standard route** (opens first): tap the route card (it shows the rate table: single driver, team driver + food, fuel), then pick the driver and an optional second driver, start time and truck. Pickup is the route and the trip returns to Company Yard; with a second driver the team fee applies to each driver. **Custom trip**: every field (addresses, vehicle type, hours, PO) and paid by the hour.
 - **Driver fees** menu (Scheduler, Payroll, Admin): the rate table, read-only. Admin changes fees in its **Edit rates** tab. Defaults: Makkah / Portland 900 / 1,200; Rupert 1,800 + 150 food / 2,400 + 300 food. Fuel is information only, never paid to the driver.
